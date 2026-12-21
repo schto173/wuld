@@ -292,3 +292,6 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .savert.on{background:color-mix(in srgb,#f5a623 16%,var(--bg2));border-color:#f5a623;color:light-dark(#9a6a00,#ffcf6b)}
 .originlbl{background:var(--bg)!important;color:var(--ink)!important;border:1.5px solid var(--c,#8e9a96)!important;font-weight:500!important;opacity:.85}
 .zlo .originlbl{display:none}
+.platlbl{position:absolute;transform:translate(-50%,-50%);min-width:20px;height:20px;padding:0 5px;border-radius:6px;display:flex;align-items:center;justify-content:center;font:700 11px/1 Inter,sans-serif;background:var(--bg);color:var(--mut,#6b7672);border:1.5px solid #b8c2be;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.platlbl.on{color:#fff;border:2px solid #fff;min-width:24px;height:24px;font-size:12.5px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.zlo .platlbl:not(.on){display:none}

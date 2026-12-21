@@ -124,8 +124,10 @@ async function prepLine(v, d) {
 
   const l = {
     jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line),
-    pos: t.pos, origin: t.stops[0]?.name || '', stopPt: si >= 0 ? t.stops[si] : v.stop,
+    pos: t.pos, origin: t.stops[0]?.name || '', stopPt: si >= 0 ? t.stops[si] : v.stop, platform: d.platform || '',
   };
+  const track = d.kind !== 'bus' && v.plat?.[platNo(d.platform)];
+  if (track) l.stopPt = track;
   // rail: the operator's track shape. Buses: the street-following shape if we already have it, otherwise
   // the operator's shape with its stop spikes removed now, upgraded once OSM answers (see upgrade()).
   const winStops = t.stops.filter((st, k) => stopIx[k] >= back && stopIx[k] <= fwd);
@@ -158,6 +160,35 @@ async function upgrade(v, l) {
   setPath(l, g);
   if (v.mode !== 'route') drawStopLines(v);
 }
+/* --- platforms ---
+   Buses: each quai is its own stop in the operator's data, so the trip already says where the bus stops.
+   Trains: the operator gives the track as text ("3AD", "4 E-H", "12"); OSM knows where each track's stop
+   position is. Looked up once per station via Overpass and kept on the phone. */
+const platNo = txt => (String(txt || '').match(/^\s*(\d+)/) || [])[1] || '';
+const platCache = new Map();
+function railPlatforms(stop) {
+  const key = 'plat.' + stop.id;
+  if (!platCache.has(key)) platCache.set(key, (async () => {
+    const kept = load(key, null);
+    if (kept && Date.now() - kept.at < 30 * 864e5) return kept.p;
+    const q = `[out:json][timeout:15];(node[railway=stop][local_ref](around:500,${stop.lat},${stop.lon});` +
+      `way[railway=platform_edge][ref](around:500,${stop.lat},${stop.lon}););out geom tags;`;
+    try {
+      const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q) });
+      const j = await r.json(), acc = {};
+      const add = (n, la, lo, w) => { const a = acc[n] || (acc[n] = { la: 0, lo: 0, w: 0 }); a.la += la * w; a.lo += lo * w; a.w += w; };
+      for (const e of j.elements || []) {
+        if (e.type === 'node') { const n = platNo(e.tags.local_ref); if (n) add(n, e.lat, e.lon, 10); }  // on the track itself: trust most
+        else if (e.geometry?.length) { const n = platNo(e.tags.ref); if (n) { const g = e.geometry, m = g[Math.floor(g.length / 2)]; add(n, m.lat, m.lon, 1); } }
+      }
+      const p = {}; for (const n in acc) p[n] = { lat: acc[n].la / acc[n].w, lon: acc[n].lo / acc[n].w };
+      save(key, { at: Date.now(), p });
+      return p;
+    } catch { return {}; }
+  })());
+  return platCache.get(key);
+}
+
 const shownLines = v => (v.lines || []).filter(l => v.show?.has(lineKey(l)));
 
 async function loadStopLines(v) {
@@ -171,6 +202,7 @@ async function loadStopLines(v) {
   }
   v.colorOf = v.colorOf || new Map(); // one colour per line number, kept while you look at this stop
   for (const d of seen.values()) if (!v.colorOf.has(d.line)) v.colorOf.set(d.line, LINE_COLORS[v.colorOf.size % LINE_COLORS.length]);
+  if (!v.plat && [...seen.values()].some(d => d.kind !== 'bus')) v.plat = await railPlatforms(v.stop);
   const lines = await Promise.all([...seen.values()].map(d => prepLine(v, d).catch(() => null)));
   v.linesBusy = false;
   if (S.view !== v) return;
@@ -236,6 +268,21 @@ function drawStopLines(v) {
     arrowsAlong(on, p.l.color, { first: 70, every: 550, max: 5 });
     lbl(on[on.length - 1], `<div class="linelbl" style="background:${esc(p.l.color)}">${esc(p.l.line)} → ${esc(short(p.l.direction))}</div>`);
   }
+  drawPlatforms(v, picked);
   for (const p of parts) if (p.ll.length > 1 && p.iStop > 0 && cumOf(p.ll.slice(0, p.iStop + 1)).pop() > 400)
     lbl(p.ll[0], `<div class="originlbl" style="--c:${esc(p.l.color)}">${esc(p.l.line)} from ${esc(short(p.l.origin))}</div>`);
+}
+
+// a numbered pill on each platform/quai: in the line's colour where a shown line leaves from, grey otherwise
+function drawPlatforms(v, picked) {
+  const spots = new Map(); // number → {at, colors}
+  const put = (n, at, color) => { if (!n || !at) return; const x = spots.get(n) || spots.set(n, { at, colors: [] }).get(n); if (color && !x.colors.includes(color)) x.colors.push(color); };
+  for (const n in v.plat || {}) put(n, v.plat[n]);
+  for (const l of v.lines || []) if (l.kind === 'bus' && l.platform) put(platNo(l.platform) || l.platform, l.stopPt);
+  for (const l of picked) put(platNo(l.platform) || l.platform, l.kind === 'bus' ? l.stopPt : v.plat?.[platNo(l.platform)], l.color);
+  if (spots.size < 2) return; // a plain stop: nothing to tell apart
+  for (const [n, x] of spots) {
+    const c = x.colors, bg = !c.length ? '' : c.length === 1 ? c[0] : `linear-gradient(90deg,${c.map((k, i) => `${k} ${i * 100 / c.length}% ${(i + 1) * 100 / c.length}%`).join(',')})`;
+    L.marker([x.at.lat, x.at.lon], { icon: L.divIcon({ className: '', html: `<div class="platlbl${c.length ? ' on' : ''}"${c.length ? ` style="background:${esc(bg)}"` : ''}>${esc(n)}</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: c.length ? 700 : 400 }).addTo(routeLayer);
+  }
 }

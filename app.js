@@ -344,6 +344,7 @@ async function refreshVehicles() {
     else setVehicles([]);
     return;
   }
+  if (S.view.type === 'stop' && S.view.mode === 'route') { setVehicles([]); return; }
   if (S.view.type === 'stop' && S.view.lines?.length && map.getZoom() < 13) { // zoomed out to see whole lines: just this stop's vehicles
     setVehicles(S.view.lines.filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) })));
     return;
@@ -677,22 +678,43 @@ function renderNear() {
   if (!S.places.length) h += '<p class="hint">Tap “+ Place” to save Home, Work and other spots by address. Tap a stop, a search result or anywhere on the map to see how to get there.</p>';
   return h;
 }
+function stopRouteDraw(v) {
+  const best = v.shown && (v.cons || []).includes(v.shown) ? v.shown : (v.cons || []).find(c => c.arr > Date.now());
+  routeLayer.clearLayers();
+  if (best) { v.shown = best; fit(drawConn(best, v.stop).concat(S.me ? [[S.me.lat, S.me.lon]] : []), 16); }
+  else { destPin(v.stop).addTo(routeLayer); fit(S.me ? [S.me, v.stop] : [v.stop], 15); }
+}
+function setStopMode(mode) {
+  const v = S.view; if (v.type !== 'stop') return;
+  v.mode = mode; render();
+  if (mode === 'route') stopRouteDraw(v);
+  else { drawStopLines(v); refreshVehicles(); }
+}
 function renderStop(v) {
   const saved = S.places.find(p => p.stopId === v.stop.id);
+  const mode = v.far ? (v.mode || 'board') : 'board';
   let h = `<div class="sh">${back}<div class="grow"><h2>${esc(v.stop.name)}</h2><p>${S.me ? (v.far ? (dist(S.me, v.stop) / 1000).toFixed(1) + ' km away' : "You're here · " + walkMin(dist(S.me, v.stop)) + ' min walk') : 'Stop'}</p></div>
-    ${v.far ? '<button class="star" data-act="routestop">Route</button>' : ''}${saved ? '' : '<button class="star" data-act="savestop">+ Save</button>'}</div>`;
+    ${saved ? '' : '<button class="star" data-act="savestop">+ Save</button>'}</div>`;
+  if (v.far) h += `<div class="seg wide2"><button class="${mode === 'board' ? 'on' : ''}" data-stopmode="board">Coming up</button><button class="${mode === 'route' ? 'on' : ''}" data-stopmode="route">Route here</button></div>`;
+
+  if (mode === 'route') { // how to get TO this stop
+    h += planBar({ origin: v.origin, when: v.when, arrive: v.arrive });
+    const cons = (v.cons || []).filter(c => c.arr > Date.now());
+    const w = walkOpt(v.stop);
+    h += (w ? `<ul class="deps">${w}</ul>` : '') + (!v.cons ? '<p class="empty">Finding connections…</p>' : cons.length ? `<ul class="deps">${cons.map(connRow).join('')}</ul>` : (w ? '<p class="hint">Close enough to walk.</p>' : '<p class="empty">No connection found.</p>'));
+    if (v.shown && (v.cons || []).includes(v.shown)) h += '<div class="acts"><button class="btn pri wide" data-act="startshown">Start this trip</button></div>';
+    return h;
+  }
+
+  // board: what is coming up and where it goes
   if (v.lines?.length) {
     v.show = v.show || new Set();
-    h += `<div class="sec">Lines here: tap to show on the map</div><div class="linechips">${v.lines.map(l => {
+    h += `<div class="sec">Lines here — tap to trace one on the map</div><div class="linechips">${v.lines.map(l => {
       const k = l.line + '|' + l.direction, on = v.show.has(k);
       return `<button class="lchip${on ? ' on' : ''}" data-showline="${esc(k)}" style="--c:${esc(l.color)}"><b>${esc(l.line)}</b>${esc(short(l.direction))}<small>${etaTxt(l)}</small></button>`;
     }).join('')}</div>`;
   }
-  if (v.far) {
-    const cons = (v.cons || []).filter(c => c.arr > Date.now());
-    h += '<div class="sec">Get there</div><ul class="deps">' + walkOpt(v.stop) + '</ul>' + (!v.cons ? '<p class="empty">Finding connections…</p>' : cons.length ? `<ul class="deps">${cons.map(connRow).join('')}</ul>` : '<p class="empty">No public transport connection found.</p>');
-    h += '<div class="sec">Departures from here</div>';
-  }
+  h += '<div class="sec">Next departures</div>';
   if (v.err) return h + errBanner(v.err);
   if (!v.deps) return h + '<p class="empty">Loading departures…</p>';
   const rs = rows(v.deps, false).map(r => v.colorOf?.has(r.d.line) ? { ...r, d: { ...r.d, color: v.colorOf.get(r.d.line), fg: '#fff' } } : r); // same colours as on the map
@@ -765,7 +787,7 @@ function goNear() {
 }
 function openStop(stop) {
   const far = dist(here(), stop) > 250;
-  setView({ type: 'stop', stop, deps: null, cons: far ? null : [], far });
+  setView({ type: 'stop', stop, deps: null, cons: far ? null : [], far, mode: 'board' });
   if (sheetIdx === 0) setSheet(1);
   map.panTo([stop.lat, stop.lon]);
   loadStop(stop);
@@ -1149,6 +1171,7 @@ document.addEventListener('click', e => {
     else if (r.t === 'leg') openTrip({ jid: r.l.jid, line: r.l.line, color: r.l.color, fg: r.l.fg, kind: r.l.kind, direction: r.l.direction });
     return;
   }
+  if (b.dataset.stopmode && S.view.type === 'stop') { setStopMode(b.dataset.stopmode); return; }
   if (b.dataset.showline && S.view.type === 'stop') { const v = S.view, k = b.dataset.showline; v.show = v.show || new Set(); v.show.has(k) ? v.show.delete(k) : v.show.add(k); drawStopLines(v); render(); return; }
   if (b.dataset.place) { const p = S.places.find(x => x.id === b.dataset.place); if (S.view.type === 'place' && S.view.place === p) goNear(); else openPlace(p); return; }
   switch (b.dataset.act) {

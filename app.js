@@ -48,6 +48,24 @@ function hTime(date, t) { // date "YYYYMMDD", t "HHMMSS" or "DDHHMMSS" (day offs
   let off = 0; if (t.length > 6) { off = +t.slice(0, t.length - 6); t = t.slice(-6); }
   return new Date(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8) + off, +t.slice(0, 2), +t.slice(2, 4), +t.slice(4, 6));
 }
+function cleanGeo(ll) { // drop near-duplicate points and back-and-forth spikes (they draw as loops when offset)
+  const P = ([a, b]) => ({ lat: a, lon: b });
+  let out = [];
+  for (const p of ll) if (!out.length || dist(P(out[out.length - 1]), P(p)) > 6) out.push(p);
+  for (let pass = 0; pass < 3; pass++) {
+    const res = [out[0]];
+    for (let k = 1; k < out.length - 1; k++) {
+      const a = res[res.length - 1], b = out[k], c = out[k + 1];
+      const v1 = [b[0] - a[0], (b[1] - a[1]) * .65], v2 = [c[0] - b[0], (c[1] - b[1]) * .65];
+      const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) || 1);
+      if (cos < -.5 && dist(P(a), P(b)) < 80) continue; // sharp reversal over a short stub: skip it
+      res.push(b);
+    }
+    if (out.length > 1) res.push(out[out.length - 1]);
+    out = res;
+  }
+  return out;
+}
 function decodePoly(str) { // Google polyline algorithm, precision 1e5, lat first
   const out = []; let i = 0, lat = 0, lon = 0;
   while (i < str.length) {
@@ -100,7 +118,7 @@ const API = {
       const l = c.locL[s.locX] || {};
       return { ...parseLoc(l), arr: hTime(j.date, s.aTimeR || s.aTimeS), dep: hTime(j.date, s.dTimeR || s.dTimeS), late: s.aTimeR && s.aTimeS ? (hTime(j.date, s.aTimeR) - hTime(j.date, s.aTimeS)) / 60000 : s.dTimeR && s.dTimeS ? (hTime(j.date, s.dTimeR) - hTime(j.date, s.dTimeS)) / 60000 : null };
     });
-    const geo = (j.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX));
+    const geo = cleanGeo((j.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX)));
     return { jid, ...product(c, j.prodX ?? j.prodL?.[0]?.prodX), direction: String(j.dirTxt || '').trim(), stops, geo, pos: j.pos ? crd(j.pos) : null };
   },
   async radar(b, max = 200) {
@@ -334,9 +352,10 @@ async function refreshVehicles() {
     let list = await API.radar(map.getBounds().pad(.15), map.getZoom() >= 15 ? 120 : 250);
     const v = S.view;
     if (v.type === 'stop' && v.lines?.length) { // the stop's own vehicles in their colours, the rest greyed out
-      const mine = new Map(v.lines.map(l => [l.jid, l]));
-      list = list.map(x => mine.has(x.jid) ? { ...x, color: mine.get(x.jid).color, fg: '#fff', mine: true, eta: etaTxt(mine.get(x.jid)) } : { ...x, dim: true });
-      for (const l of v.lines) if (l.pos && !list.some(x => x.jid === l.jid)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) });
+      const used = new Set();
+      const match = x => v.lines.find(l => !used.has(l) && (l.jid === x.jid || (l.line === x.line && l.direction === x.direction && (!l.pos || dist(l.pos, x.pos) < 1500))));
+      list = list.map(x => { const l = match(x); if (!l) return { ...x, dim: true }; used.add(l); return { ...x, color: l.color, fg: '#fff', mine: true, eta: etaTxt(l) }; });
+      for (const l of v.lines) if (l.pos && !used.has(l)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) });
     }
     setVehicles(list);
   } catch {}

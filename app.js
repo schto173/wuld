@@ -337,8 +337,28 @@ function mapPoint(e) {
   if (S.pick) { const d = S.pick; S.pick = null; $('#map').classList.remove('picking'); Object.assign(d, pt, { addr: 'Point picked on the map' }); placeDialog(d, 'name'); return true; }
   return false;
 }
-map.on('click', mapPoint);
-map.on('contextmenu', e => { if (!mapPoint(e)) openPlace({ id: 'tmp', temp: true, name: 'Dropped pin', lat: e.latlng.lat, lon: e.latlng.lng, sym: '•' }); });
+// tap anywhere on the map = how do I get there (waits briefly so a double-tap zoom doesn't count)
+let tapT = null;
+function routeToPoint(lat, lon) {
+  const p = { id: 'tmp', temp: true, name: 'Dropped pin', lat, lon, sym: '•' };
+  openPlace(p);
+  // give the pin a readable name (street + number) from OpenStreetMap
+  fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat}&lon=${lon}`)
+    .then(r => r.json()).then(j => {
+      const a = j.address || {};
+      const name = a.road ? a.road + (a.house_number ? ' ' + a.house_number : '') + (a.city || a.town || a.village ? ', ' + (a.city || a.town || a.village) : '') : j.name || String(j.display_name || '').split(',').slice(0, 2).join(',');
+      if (!name || S.view.place !== p) return;
+      p.name = name; render(); S.destMarker?.setTooltipContent(esc(name));
+    }).catch(() => {});
+}
+map.on('click', e => {
+  if (mapPoint(e)) return;
+  if (!$('#results').hidden) { $('#results').hidden = true; return; } // first tap just closes the search list
+  clearTimeout(tapT);
+  tapT = setTimeout(() => routeToPoint(e.latlng.lat, e.latlng.lng), 280);
+});
+map.on('dblclick zoomstart', () => clearTimeout(tapT));
+map.on('contextmenu', e => { if (!mapPoint(e)) routeToPoint(e.latlng.lat, e.latlng.lng); });
 function fit(points, maxZoom = 17) {
   if (!points.length) return;
   map.fitBounds(L.latLngBounds(points.map(p => Array.isArray(p) ? p : [p.lat, p.lon])), { paddingTopLeft: [30, 140], paddingBottomRight: [30, sheetHeight() + 30], maxZoom });
@@ -505,7 +525,7 @@ function renderNear() {
   }
   const all = rows(S.deps);
   h += all.length ? `<ul class="deps">${all.map(r => depRow(r)).join('')}</ul>` : '<p class="empty">No departures in the next two hours.</p>';
-  if (!S.places.length) h += '<p class="hint">Tap “+ Place” to save Home, Work and other spots by address. Tap a stop, a search result or long-press the map to see how to get there.</p>';
+  if (!S.places.length) h += '<p class="hint">Tap “+ Place” to save Home, Work and other spots by address. Tap a stop, a search result or anywhere on the map to see how to get there.</p>';
   return h;
 }
 function renderStop(v) {
@@ -595,7 +615,7 @@ async function openPlace(p, cons) {
   catch (e) { if (S.view.place === p) { S.view.err = e.code === 'H890' ? 'No connection found.' : e.message; render(); } }
 }
 function destPin(p) {
-  return L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
+  return S.destMarker = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
     .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -38], className: 'lbl' });
 }
 function drawConn(c, dest) { // draws a connection (+ destination pin) and returns the points to frame
@@ -845,6 +865,14 @@ document.addEventListener('click', e => {
   }
 });
 $('#settingsBtn').addEventListener('click', settingsDialog);
+// dev helper: force-load the newest version (keeps saved places, history and the running trip)
+async function hardUpdate() {
+  toast('Updating…');
+  try { const regs = await navigator.serviceWorker?.getRegistrations() || []; await Promise.all(regs.map(r => r.unregister())); } catch {}
+  try { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))); } catch {}
+  location.replace(location.pathname + '?v=' + Date.now());
+}
+$('#updateBtn').addEventListener('click', hardUpdate);
 $('#locateBtn').addEventListener('click', () => { if (!S.me) { toast('Asking for your location…'); startGeo(); return; } goNear(); if (!S.nearAt || dist(S.nearAt, S.me) > 100) loadNear(); });
 $('#dialog').addEventListener('click', e => { if (e.target.id === 'dialog') $('#dialog').hidden = true; });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#dialog').hidden) $('#dialog').hidden = true; else if (S.view.type !== 'near') goNear(); } });
@@ -1009,6 +1037,7 @@ setInterval(checkUpdate, 30 * 60000);
 try { if (sessionStorage.getItem('wuld.updated')) { sessionStorage.removeItem('wuld.updated'); setTimeout(() => toast('Wuld was updated'), 800); } } catch {}
 
 /* ---------- start ---------- */
+if (/[?&]v=\d+/.test(location.search)) { history.replaceState(null, '', location.pathname); setTimeout(() => toast('App updated to the newest version'), 600); }
 drawPlaces(); render(); startGeo();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

@@ -17,6 +17,34 @@ services:
       - traefik.http.routers.${STACK:-wuld}.tls.certresolver=letsencrypt
       - traefik.http.services.${STACK:-wuld}.loadbalancer.server.port=80
 
+  # Auto-deploy: GitHub posts here on push to main; it rebuilds `web`. See README "Auto-deploy".
+  deploy:
+    build: ./deploy
+    container_name: ${STACK:-wuld}-deploy
+    restart: unless-stopped
+    environment:
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set WEBHOOK_SECRET in .env}
+      DEPLOY_BRANCH: main
+      DEPLOY_SERVICE: web
+      HOOK_PATH: /__deploy
+      REPO_DIR: ${DEPLOY_DIR:-/srv/docker/wuld}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The repo must be mounted at its REAL host path (same path inside and out), so that
+      # build contexts the host docker daemon sees still resolve. Set DEPLOY_DIR in .env.
+      - ${DEPLOY_DIR:-/srv/docker/wuld}:${DEPLOY_DIR:-/srv/docker/wuld}
+    networks:
+      - traefik_default
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik_default
+      - traefik.http.routers.${STACK:-wuld}-deploy.rule=Host(`${DOMAIN}`) && PathPrefix(`/__deploy`)
+      - traefik.http.routers.${STACK:-wuld}-deploy.priority=100
+      - traefik.http.routers.${STACK:-wuld}-deploy.entrypoints=websecure
+      - traefik.http.routers.${STACK:-wuld}-deploy.tls=true
+      - traefik.http.routers.${STACK:-wuld}-deploy.tls.certresolver=letsencrypt
+      - traefik.http.services.${STACK:-wuld}-deploy.loadbalancer.server.port=9000
+
 networks:
   traefik_default:
     external: true

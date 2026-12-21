@@ -32,20 +32,32 @@ Update: `git pull && docker compose up -d --build`. Only the app files are copie
 
 ## Auto-deploy
 
-On every push to `main`, a self-hosted GitHub Actions runner on the server pulls and rebuilds (`.github/workflows/deploy.yml`). No ports need to be open — the runner polls GitHub.
+Pushes to `main` deploy themselves via a webhook — no CI runner, no open SSH. A tiny
+`deploy` service ships in this repo: GitHub POSTs to it on push, it checks the HMAC
+signature and runs `git reset --hard` + `docker compose up -d --build web`.
 
 One-time setup on the server:
-1. Clone into the deploy dir and add `.env`:
+1. Clone into the deploy dir and fill `.env`:
    ```sh
    git clone https://github.com/schto173/wuld /srv/docker/wuld
-   cd /srv/docker/wuld && cp .env.example .env   # STACK, DOMAIN
-   docker compose up -d --build
+   cd /srv/docker/wuld && cp .env.example .env
+   # set STACK, DOMAIN, DEPLOY_DIR=/srv/docker/wuld, and
+   # WEBHOOK_SECRET=$(openssl rand -hex 32)
+   docker compose up -d --build        # starts web + the deploy webhook
    ```
-2. Register a runner: repo → Settings → Actions → Runners → New self-hosted runner, follow the shown commands, then install it as a service (`./svc.sh install && ./svc.sh start`) so it survives reboots.
-3. Repo → Settings → Secrets and variables → Actions → Variables → add `DEPLOY_DIR` = `/srv/docker/wuld` (skip if you used `~/srv/docker/wuld`).
+   `DEPLOY_DIR` must be the real absolute path of this clone (it is bind-mounted at the
+   same path inside the webhook container so build contexts resolve).
+2. Add the GitHub webhook: repo → Settings → Webhooks → Add webhook
+   - Payload URL: `https://wuld.tome.lu/__deploy`
+   - Content type: `application/json`
+   - Secret: the same `WEBHOOK_SECRET`
+   - Events: just the `push` event
 
-After that, every push deploys itself. You can also trigger one by hand from the Actions tab (Run workflow).
+That's it. Every push to `main` rebuilds `web`; phones self-update on next open. GitHub's
+"Recent Deliveries" on the webhook shows each call and the response. The webhook container
+needs the Docker socket (mounted in compose) — standard for a self-hosted deployer.
 
-Prefer SSH from the cloud runner instead of a self-hosted one? Replace the job with an `appleboy/ssh-action` step using `SSH_HOST` / `SSH_USER` / `SSH_KEY` secrets that runs the same `git reset --hard && docker compose up -d --build`.
+The deploy service itself only updates when you run `docker compose up -d --build deploy`
+by hand (so a bad deploy script can't take out its own updater).
 
 Map © OpenStreetMap contributors (tile.openstreetmap.org — fine for personal use).

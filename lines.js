@@ -167,33 +167,47 @@ async function upgrade(v, l) {
    position is. Looked up once per station via Overpass and kept on the phone. */
 const platNo = txt => (String(txt || '').match(/^\s*(\d+)/) || [])[1] || '';
 const platCache = new Map();
+let bundled = null; // tracks of every Luxembourg station, built from OSM into the app (platforms.json)
+const bundledPlat = () => bundled || (bundled = fetch('platforms.json').then(r => r.json()).catch(() => { bundled = null; return {}; }));
 function railPlatforms(stop) {
   const key = 'plat2.' + stop.id;
   if (!platCache.has(key)) platCache.set(key, (async () => {
+    const all = await bundledPlat();
+    if (all[stop.id]) return all[stop.id];
+    for (const id in all) { const t = Object.values(all[id])[0]; if (t && dist(t, stop) < 500) return all[id]; } // same station, other id
     const kept = load(key, null);
     if (kept && Date.now() - kept.at < 30 * 864e5) return kept.p;
     const q = `[out:json][timeout:15];(node[railway=stop][local_ref](around:500,${stop.lat},${stop.lon});` +
       `way[railway=platform_edge][ref](around:500,${stop.lat},${stop.lon}););out geom tags;`;
-    try {
-      const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q) });
-      const j = await r.json(), nodes = {}, edges = {};
-      for (const e of j.elements || []) {
-        if (e.type === 'node') { const n = platNo(e.tags.local_ref); if (n) (nodes[n] = nodes[n] || []).push([e.lat, e.lon]); } // stop positions on the track
-        else if (e.geometry?.length > 1) { const n = platNo(e.tags.ref); const g = e.geometry.map(q => [q.lat, q.lon]);
-          if (n && (!edges[n] || cumOf(g).at(-1) > cumOf(edges[n]).at(-1))) edges[n] = g; }                              // the platform's edge along the track
-      }
-      const p = {};
-      for (const n of new Set([...Object.keys(nodes), ...Object.keys(edges)])) {
-        let edge = edges[n] || (nodes[n]?.length > 1 ? nodes[n].slice().sort((a, b) => a[0] - b[0]) : null);
-        if (edge && edge[0][0] > edge.at(-1)[0]) edge = edge.slice().reverse(); // sector A is the south end
-        const pts = nodes[n] || edge, mid = pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]);
-        if (dist({ lat: mid[0], lon: mid[1] }, stop) < 700) p[n] = { lat: mid[0], lon: mid[1], edge }; // only this station's tracks
-      }
-      save(key, { at: Date.now(), p });
-      return p;
-    } catch { return {}; }
+    for (const host of ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter']) {
+      try {
+        const r = await fetch(host + '?data=' + encodeURIComponent(q));
+        if (!r.ok) continue;
+        const p = parseOverpass(await r.json(), stop);
+        save(key, { at: Date.now(), p });
+        return p;
+      } catch {}
+    }
+    platCache.delete(key); // try again next time
+    return {};
   })());
   return platCache.get(key);
+}
+function parseOverpass(j, stop) {
+  const nodes = {}, edges = {};
+  for (const e of j.elements || []) {
+    if (e.type === 'node') { const n = platNo(e.tags.local_ref); if (n) (nodes[n] = nodes[n] || []).push([e.lat, e.lon]); }
+    else if (e.geometry?.length > 1) { const n = platNo(e.tags.ref); const g = e.geometry.map(q => [q.lat, q.lon]);
+      if (n && (!edges[n] || cumOf(g).at(-1) > cumOf(edges[n]).at(-1))) edges[n] = g; }
+  }
+  const p = {};
+  for (const n of new Set([...Object.keys(nodes), ...Object.keys(edges)])) {
+    let edge = edges[n] || (nodes[n]?.length > 1 ? nodes[n].slice().sort((a, b) => a[0] - b[0]) : null);
+    if (edge && edge[0][0] > edge.at(-1)[0]) edge = edge.slice().reverse(); // sector A is the south end
+    const pts = nodes[n] || edge, mid = pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]);
+    if (dist({ lat: mid[0], lon: mid[1] }, stop) < 700) p[n] = { lat: mid[0], lon: mid[1], edge };
+  }
+  return p;
 }
 
 // "3AD", "4 E-H", "12": track 3/4/12; letters name the sectors. A platform takes at most two trains,

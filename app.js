@@ -492,26 +492,68 @@ async function loadStopLines(v, fitIt) {
   drawStopLines(v, fitIt ?? !v.linesFitted); v.linesFitted = true;
   render(); refreshVehicles();
 }
+/* side-by-side lines: where several lines (or two directions of one line) share a street, each gets its own lane */
+const LANE_PX = 7;
+function laneOffsets(parts) { // parts: [{id, ll}] → per-part array of pixel offsets, one per vertex
+  const cellOf = (la, lo) => Math.round(la / .00025) + ':' + Math.round(lo / .00036); // ~28 m cells
+  const occ = new Map(), order = new Map(parts.map((p, k) => [p.id, k]));
+  for (const p of parts) for (let k = 0; k < p.ll.length; k++) { // densify every ~20 m so every street cell is marked
+    const a = p.ll[k], b = p.ll[k + 1] || a, n = Math.max(1, Math.ceil(dist({ lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] }) / 20));
+    for (let q = 0; q < n; q++) { const key = cellOf(a[0] + (b[0] - a[0]) * q / n, a[1] + (b[1] - a[1]) * q / n); (occ.get(key) || occ.set(key, new Set()).get(key)).add(p.id); }
+  }
+  return parts.map(p => {
+    const raw = p.ll.map(([la, lo]) => {
+      const r = Math.round(la / .00025), c = Math.round(lo / .00036), set = new Set();
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) occ.get((r + dr) + ':' + (c + dc))?.forEach(x => set.add(x));
+      if (set.size < 2) return 0;
+      const ids = [...set].sort((x, y) => order.get(x) - order.get(y));
+      return (ids.indexOf(p.id) - (ids.length - 1) / 2) * LANE_PX;
+    });
+    for (let k = 1; k < raw.length - 1; k++) if (raw[k - 1] === raw[k + 1] && raw[k] !== raw[k - 1]) raw[k] = raw[k - 1]; // smooth one-point blips
+    return raw;
+  });
+}
+function drawLanes(ll, offs, style) { // splits a line into runs of equal offset and draws each run shifted
+  let start = 0;
+  for (let k = 1; k <= ll.length; k++) {
+    if (k === ll.length || offs[k] !== offs[start]) {
+      const run = ll.slice(start, Math.min(k + 1, ll.length));
+      if (run.length > 1) L.polyline(run, { ...style, offset: offs[start], interactive: false }).addTo(routeLayer);
+      start = k;
+    }
+  }
+}
 function drawStopLines(v, fitIt) {
   routeLayer.clearLayers();
   const pts = [[v.stop.lat, v.stop.lon]];
   const grey = isDark() ? '#7d8a86' : '#8e9a96';
-  for (const l of v.lines) if (l.passed.length > 1) { // where it has been: grey, with its origin
-    L.polyline(l.passed, { color: grey, weight: 4, opacity: .6, interactive: false }).addTo(routeLayer);
-    if (l.origin) L.marker(l.passed[0], { icon: L.divIcon({ className: '', html: `<div class="originlbl">${esc(l.line)} from ${esc(short(l.origin))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
-  }
-  for (const l of v.lines) if (l.coming.length > 1) { // still coming to this stop: line colour, lighter
-    L.polyline(l.coming, { color: l.color, weight: 5, opacity: .5, dashArray: '8 6', interactive: false }).addTo(routeLayer);
-    arrowsAlong(l.coming, l.color, { first: 150, every: 700, max: 6, faded: true }); pts.push(l.coming[0]);
-  }
-  for (const l of v.lines) if (l.going.length > 1) { // where it goes from here: bold
-    L.polyline(l.going, { color: '#fff', weight: 8, opacity: .9, interactive: false }).addTo(routeLayer);
-    L.polyline(l.going, { color: l.color, weight: 5, interactive: false }).addTo(routeLayer);
-    arrowsAlong(l.going, l.color, { first: 90, every: 800, max: 8 }); // first arrow right after the stop: which way it leaves
-    const end = l.going[l.going.length - 1];
-    L.marker(end, { icon: L.divIcon({ className: '', html: `<div class="linelbl" style="background:${esc(l.color)}">${esc(l.line)} → ${esc(short(l.direction))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
-    pts.push(...l.going.slice(0, Math.max(2, Math.round(l.going.length * .35))));
-  }
+  const parts = [];
+  v.lines.forEach((l, k) => { // going first: it gets the stable middle lanes
+    if (l.going.length > 1) parts.push({ id: k + 'g', l, kind: 'going', ll: l.going });
+  });
+  v.lines.forEach((l, k) => { if (l.coming.length > 1) parts.push({ id: k + 'c', l, kind: 'coming', ll: l.coming }); });
+  v.lines.forEach((l, k) => { if (l.passed.length > 1) parts.push({ id: k + 'p', l, kind: 'passed', ll: l.passed }); });
+  const offs = laneOffsets(parts);
+  const draw = kind => parts.forEach((p, k) => p.kind === kind && fn[kind](p, offs[k]));
+  const fn = {
+    passed: (p, o) => { // where it has been: grey, with its origin
+      drawLanes(p.ll, o, { color: grey, weight: 4, opacity: .6 });
+      if (p.l.origin) L.marker(p.ll[0], { icon: L.divIcon({ className: '', html: `<div class="originlbl">${esc(p.l.line)} from ${esc(short(p.l.origin))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
+    },
+    coming: (p, o) => { // still coming to this stop: full line colour, slimmer
+      drawLanes(p.ll, o, { color: p.l.color, weight: 4, opacity: .95 });
+      arrowsAlong(p.ll, p.l.color, { first: 150, every: 700, max: 6, offs: o }); pts.push(p.ll[0]);
+    },
+    going: (p, o) => { // where it goes from here: bold
+      drawLanes(p.ll, o, { color: '#fff', weight: 8, opacity: .9 });
+      drawLanes(p.ll, o, { color: p.l.color, weight: 5 });
+      arrowsAlong(p.ll, p.l.color, { first: 90, every: 800, max: 8, offs: o }); // first arrow right after the stop: which way it leaves
+      const end = p.ll[p.ll.length - 1];
+      L.marker(end, { icon: L.divIcon({ className: '', html: `<div class="linelbl" style="background:${esc(p.l.color)}">${esc(p.l.line)} → ${esc(short(p.l.direction))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
+      pts.push(...p.ll.slice(0, Math.max(2, Math.round(p.ll.length * .35))));
+    },
+  };
+  draw('passed'); draw('coming'); draw('going');
   if (fitIt) fit(pts, 15);
 }
 
@@ -628,7 +670,11 @@ function renderPlace(v) {
   const p = v.place;
   let h = `<div class="sh">${back}<div class="grow"><h2>${p.temp ? '' : 'To '}${esc(p.name)}</h2><p>${S.me ? (dist(S.me, p) / 1000).toFixed(1) + ' km away · ' : ''}${S.me ? 'from where you are' : 'from the map centre'}</p></div>
     <button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>`;
-  if (v.err) return h + errBanner(v.err);
+  if (v.err || v.cons?.length === 0) { // routing failed or found nothing (often: it's too close) → walking is the answer
+    const w = walkOpt(p);
+    if (w) return h + `<ul class="deps">${w}</ul><p class="hint">It's close: walking is the way.</p>`;
+    return h + (v.offline ? errBanner(v.err) : '<p class="empty">No public transport connection found right now.</p>');
+  }
   if (!v.cons) return h + '<p class="empty">Finding the best connections…</p>';
   const cons = v.cons.filter(c => c.arr > Date.now());
   h += `<ul class="deps">${walkOpt(p)}</ul>` + (cons.length ? `<ul class="deps">${cons.map(connRow).join('')}</ul>` : '<p class="empty">No connection found right now.</p>');
@@ -693,8 +739,9 @@ function openStop(stop) {
 async function openPlace(p, cons) {
   setView({ type: 'place', place: p, cons: cons?.length ? cons : null });
   showBest();
+  if (dist(here(), p) < 350) { S.view.cons = []; render(); return; }
   try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { const firstTime = !S.view.shown; S.view.cons = cons; render(); if (firstTime || !cons.includes(S.view.shown)) showBest(); } }
-  catch (e) { if (S.view.place === p) { S.view.err = e.code === 'H890' ? 'No connection found.' : e.message; render(); } }
+  catch (e) { if (S.view.place === p) { S.view.err = e.message; S.view.offline = !navigator.onLine || /HTTP|fetch|network/i.test(e.message); render(); } }
 }
 // walking paths along real streets (OpenStreetMap foot router), cached
 const walkCache = new Map();
@@ -714,7 +761,7 @@ async function walkPath(l) {
   return w;
 }
 // direction arrows along a line: first one shortly after the start, then every ~`every` metres
-function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = false } = {}) {
+function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = false, offs = null } = {}) {
   if (!ll || ll.length < 2) return;
   let next = first, acc = 0, n = 0;
   for (let k = 1; k < ll.length && n < max; k++) {
@@ -722,7 +769,9 @@ function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = fa
     while (d > 0 && acc + d >= next && n < max) {
       const f = (next - acc) / d, lat = a.lat + (b.lat - a.lat) * f, lon = a.lon + (b.lon - a.lon) * f;
       const ang = Math.atan2((b.lon - a.lon) * Math.cos(lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI;
-      L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="arw${faded ? ' faded' : ''}" style="--c:${esc(color)};transform:rotate(${ang.toFixed(0)}deg)"></div>`, iconSize: [16, 16], iconAnchor: [8, 8] }), interactive: false, zIndexOffset: 300 }).addTo(routeLayer);
+      const o = offs ? offs[k - 1] || 0 : 0, br = ang * Math.PI / 180; // shift onto the line's lane (left of travel direction)
+      const shift = o ? `translate(${(-Math.cos(br) * o).toFixed(1)}px,${(-Math.sin(br) * o).toFixed(1)}px) ` : '';
+      L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="arw${faded ? ' faded' : ''}" style="--c:${esc(color)};transform:${shift}rotate(${ang.toFixed(0)}deg)"></div>`, iconSize: [16, 16], iconAnchor: [8, 8] }), interactive: false, zIndexOffset: 300 }).addTo(routeLayer);
       next += every; n++;
     }
     acc += d;
@@ -1144,9 +1193,8 @@ function drawActive(fitIt) {
   for (const l of a.legs) { // faded: where your vehicles are coming from (drawn first, so your own route stays on top)
     if (l.type !== 'JNY' || !l.comingTo?.length || Date.now() >= l.dep) continue;
     if (l.cameFrom?.length > 1) L.polyline(l.cameFrom, { color: l.color, weight: 4, opacity: .22, interactive: false }).addTo(routeLayer);
-    L.polyline(l.comingTo, { color: l.color, weight: 5, opacity: .5, dashArray: '1 9', lineCap: 'round', interactive: false }).addTo(routeLayer);
-    L.polyline(l.comingTo, { color: l.color, weight: 5, opacity: .3, interactive: false }).addTo(routeLayer);
-    arrowsAlong(l.comingTo, l.color, { first: 200, every: 900, max: 6, faded: true });
+    L.polyline(l.comingTo, { color: l.color, weight: 4, opacity: .95, interactive: false }).addTo(routeLayer);
+    arrowsAlong(l.comingTo, l.color, { first: 200, every: 900, max: 6 });
     extra.push(...l.comingTo);
   }
   const pts = drawConn({ legs: a.legs }, a.dest, true);

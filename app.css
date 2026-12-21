@@ -213,3 +213,4 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .legs .cur .dep{background:color-mix(in srgb,var(--lime) 55%,transparent);border-radius:12px;padding-inline:8px}
 .btn.wide{width:100%}
 .golive{padding:6px 0 10px}
+.walklbl{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;background:#2f3d39;color:#fff;font:600 11.5px/1 Inter,sans-serif;padding:4px 7px;border-radius:9px;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}

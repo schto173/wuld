@@ -126,7 +126,10 @@ const API = {
         if (s.type === 'JNY' && s.jny) {
           Object.assign(leg, product(c, s.jny.prodX ?? s.jny.prodL?.[0]?.prodX), { jid: s.jny.jid, direction: String(s.jny.dirTxt || '').trim(), platform: s.dep.dPltfR?.txt || s.dep.dPltfS?.txt || '' });
           leg.line_ = (s.jny.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX));
-        } else leg.walk = s.gis?.dist || (leg.from.lat ? Math.round(dist(leg.from, leg.to)) : 0);
+        } else {
+          leg.walk = s.gis?.dist || (leg.from.lat ? Math.round(dist(leg.from, leg.to)) : 0);
+          if (s.gis?.polyG?.polyXL?.length) leg.line_ = s.gis.polyG.polyXL.flatMap(i => decodePoly(c.polyL[i].crdEncYX));
+        }
         return leg;
       }).filter(l => l.dep && l.arr);
       const pt = legs.filter(l => l.type === 'JNY');
@@ -615,6 +618,23 @@ async function openPlace(p, cons) {
   try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { const firstTime = !S.view.shown; S.view.cons = cons; render(); if (firstTime || !cons.includes(S.view.shown)) showBest(); } }
   catch (e) { if (S.view.place === p) { S.view.err = e.code === 'H890' ? 'No connection found.' : e.message; render(); } }
 }
+// walking paths along real streets (OpenStreetMap foot router), cached
+const walkCache = new Map();
+function midOf(ll) { // point halfway along a polyline
+  let tot = 0; const seg = [];
+  for (let k = 1; k < ll.length; k++) { const d = Math.hypot(ll[k][0] - ll[k - 1][0], (ll[k][1] - ll[k - 1][1]) * .65); seg.push(d); tot += d; }
+  let acc = 0; for (let k = 0; k < seg.length; k++) { if (acc + seg[k] >= tot / 2) { const f = seg[k] ? (tot / 2 - acc) / seg[k] : 0; return [ll[k][0] + (ll[k + 1][0] - ll[k][0]) * f, ll[k][1] + (ll[k + 1][1] - ll[k][1]) * f]; } acc += seg[k]; }
+  return ll[0];
+}
+async function walkPath(l) {
+  if (dist(l.from, l.to) < 25) return null;
+  const k = [l.from.lat, l.from.lon, l.to.lat, l.to.lon].map(x => (+x).toFixed(5)).join(',');
+  if (!walkCache.has(k)) walkCache.set(k, fetch(`https://routing.openstreetmap.de/routed-foot/route/v1/foot/${l.from.lon},${l.from.lat};${l.to.lon},${l.to.lat}?overview=full&geometries=geojson`)
+    .then(r => r.json()).then(j => { const c = j.routes?.[0]?.geometry?.coordinates; return c?.length > 1 ? c.map(([lo, la]) => [la, lo]) : null; }).catch(() => null));
+  const w = await walkCache.get(k);
+  if (w) l.line_ = w;
+  return w;
+}
 function destPin(p) {
   return S.destMarker = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
     .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -38], className: 'lbl' });
@@ -630,8 +650,14 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       pts.push(...ll);
       for (const [st, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
     } else if (l.from.lat && l.to.lat) {
-      L.polyline([[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], { color: '#5b6a65', weight: 4, dashArray: '2 8' }).addTo(routeLayer);
-      pts.push([l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
+      const ll = l.line_?.length > 1 ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      const casing = L.polyline(ll, { color: '#fff', weight: 8, opacity: .85, interactive: false }).addTo(routeLayer);
+      const dots = L.polyline(ll, { color: '#2f3d39', weight: 5, dashArray: '1 9', lineCap: 'round', interactive: false }).addTo(routeLayer);
+      const mins = walkMin(l.walk || dist(l.from, l.to));
+      const lbl = L.marker(midOf(ll), { icon: L.divIcon({ className: '', html: `<div class="walklbl">Walk ${mins} min</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: 700 });
+      if (mins >= 1 && (l.walk || 0) > 40) lbl.addTo(routeLayer);
+      pts.push(...ll);
+      if (!(l.line_?.length > 1)) walkPath(l).then(w => { if (w && routeLayer.hasLayer(dots)) { casing.setLatLngs(w); dots.setLatLngs(w); lbl.setLatLng(midOf(w)); } });
     }
   }
   if (dest) { destPin(dest).addTo(routeLayer); pts.push([dest.lat, dest.lon]); }

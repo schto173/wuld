@@ -201,11 +201,18 @@ let tiles;
 function setTiles() {
   if (tiles) map.removeLayer(tiles);
   tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, className: dark.matches ? 'darktiles' : '',
+    maxZoom: 19, className: isDark() ? 'darktiles' : '',
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · data mobiliteit.lu (unofficial)',
   }).addTo(map);
 }
-setTiles(); dark.addEventListener?.('change', setTiles);
+function isDark() { const t = S.settings.theme; return t === 'dark' || (t !== 'light' && dark.matches); }
+function applyTheme() {
+  const t = S.settings.theme, root = document.documentElement;
+  if (t === 'light' || t === 'dark') root.dataset.theme = t; else delete root.dataset.theme;
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', isDark() ? '#121816' : '#00463c');
+  setTiles();
+}
+applyTheme(); dark.addEventListener?.('change', applyTheme);
 map.attributionControl.setPrefix(false);
 map.createPane('vehicles').style.zIndex = 640;
 
@@ -785,6 +792,7 @@ function placeDialog(p, step) {
 function settingsDialog() {
   const dlg = $('#dialog'), c = $('#dlgContent'), freq = frequentCells();
   c.innerHTML = `<h3 id="dlgTitle">Settings</h3>
+    <label>Appearance</label>${themePicker()}
     <div class="toggle"><span>Show live vehicles on the map</span><input type="checkbox" id="live" ${S.settings.live ? 'checked' : ''}></div>
     <div class="toggle"><span>Learn places I go to often</span><input type="checkbox" id="learn" ${S.settings.learn ? 'checked' : ''}></div>
     <p>${S.log.length} location points kept on this device only.</p>
@@ -794,12 +802,34 @@ function settingsDialog() {
   dlg.hidden = false;
   c.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.theme) { setTheme(b.dataset.theme); c.querySelectorAll('[data-theme]').forEach(x => x.classList.toggle('on', x === b)); return; }
     if (b.dataset.k) { saveCell(b.dataset.k, ''); return; }
     if (b.dataset.d === 'clear') { S.log = []; S.dismissed = []; save('log', []); save('dismissed', []); toast('Location history cleared'); settingsDialog(); return; }
     if (b.dataset.d === 'ok') {
       S.settings.live = $('#live').checked; S.settings.learn = $('#learn').checked;
       save('settings', S.settings); dlg.hidden = true; c.onclick = null; refreshVehicles();
     }
+  };
+}
+const THEMES = [['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']];
+function themePicker() {
+  const cur = S.settings.theme || 'system';
+  return `<div class="themes">${THEMES.map(([k, n]) => `<button type="button" data-theme="${k}" class="${k === cur ? 'on' : ''}"><span class="sw ${k}"><b></b><i></i></span>${n}</button>`).join('')}</div>`;
+}
+function setTheme(t) { S.settings.theme = t; save('settings', S.settings); applyTheme(); }
+function welcomeDialog() { // first start: pick how the app looks
+  const dlg = $('#dialog'), c = $('#dlgContent');
+  c.innerHTML = `<div class="welcome"><h3 id="dlgTitle">Welcome to Wuld</h3>
+    <p>Live buses, trams and trains around you. First, how should the app look?</p>
+    ${themePicker()}
+    <p style="margin-top:14px">Next, your phone may ask for your location, so Wuld can show what leaves near you.</p>
+    <div class="acts"><button class="btn pri wide" data-d="go">Let's go</button></div></div>`;
+  dlg.hidden = false;
+  if (!S.settings.theme) setTheme('system');
+  c.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.theme) { setTheme(b.dataset.theme); c.querySelectorAll('[data-theme]').forEach(x => x.classList.toggle('on', x === b)); return; }
+    if (b.dataset.d === 'go') { dlg.hidden = true; c.onclick = null; }
   };
 }
 function saveCell(k, name) { const c = frequentCells().find(f => f.k === k); if (c) placeDialog({ lat: c.lat, lon: c.lon, addr: 'A spot you visit often', name: name || suggestName(c) }, 'name'); }
@@ -1088,6 +1118,8 @@ try { if (sessionStorage.getItem('wuld.updated')) { sessionStorage.removeItem('w
 
 /* ---------- start ---------- */
 if (/[?&]v=\d+/.test(location.search)) { history.replaceState(null, '', location.pathname); setTimeout(() => toast('App updated to the newest version'), 600); }
-drawPlaces(); render(); startGeo();
+drawPlaces(); render();
+if (!load('settings', {}).theme) welcomeDialog();
+startGeo();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js?v=__V__').catch(() => {});
 }

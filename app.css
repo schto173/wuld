@@ -138,7 +138,7 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 
 #toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 120px);transform:translateX(-50%);z-index:3000;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:20px;font-size:14px;font-weight:500;box-shadow:var(--shadow);max-width:90vw}
 .banner{background:#fff3f0;color:#7a2416;border-radius:12px;padding:10px 12px;font-size:14px;margin:0 0 10px}
-@media (prefers-color-scheme:dark){.banner{background:#3a1d17;color:#ffc2b6}}
+.banner{background:light-dark(#fff3f0,#3a1d17);color:light-dark(#7a2416,#ffc2b6)}
 
 /* live vehicles */
 .veh{min-width:34px;height:22px;padding:0 5px;border-radius:6px;display:grid;place-items:center;font:700 12px/1 "Inter Tight",sans-serif;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);white-space:nowrap;cursor:pointer}
@@ -214,3 +214,17 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .btn.wide{width:100%}
 .golive{padding:6px 0 10px}
 .walklbl{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;background:#2f3d39;color:#fff;font:600 11.5px/1 Inter,sans-serif;padding:4px 7px;border-radius:9px;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+
+/* theme choice: data-theme on <html> overrides the system setting */
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+.themes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:6px}
+.themes button{border:2px solid var(--line);background:var(--bg2);border-radius:16px;padding:10px 8px 12px;display:flex;flex-direction:column;align-items:center;gap:8px;font-weight:600;font-size:14px}
+.themes button.on{border-color:var(--green);background:color-mix(in srgb,var(--lime) 60%,var(--bg2))}
+.themes .sw{width:100%;aspect-ratio:3/4;border-radius:10px;overflow:hidden;position:relative;border:1px solid rgba(0,0,0,.12)}
+.themes .sw i{position:absolute;left:0;right:0;bottom:0;height:45%;border-radius:8px 8px 0 0}
+.themes .sw b{position:absolute;left:12%;right:12%;top:12%;height:12%;border-radius:6px}
+.sw.light{background:#e8ece9}.sw.light i{background:#fff}.sw.light b{background:#fff}
+.sw.dark{background:#2a312f}.sw.dark i{background:#121816}.sw.dark b{background:#1b2320}
+.sw.system{background:linear-gradient(135deg,#e8ece9 50%,#2a312f 50%)}.sw.system i{background:linear-gradient(135deg,#fff 50%,#121816 50%)}.sw.system b{background:linear-gradient(135deg,#fff 50%,#1b2320 50%)}
+.welcome p{font-size:15px}

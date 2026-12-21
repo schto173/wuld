@@ -171,3 +171,18 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .st.sel span{border-color:#ff6f59;border-width:3px}
 .stlbl{background:var(--bg);color:var(--ink);border:0;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.3);font:600 11.5px/1.2 Inter,sans-serif;padding:2px 6px;white-space:nowrap}
 .stlbl::before{display:none}
+
+/* add-place dialog */
+.pres{list-style:none;margin:8px 0 0;padding:0;max-height:40vh;overflow:auto}
+.pres button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 8px;border-radius:12px}
+.pres button:hover,.pres button:focus-visible{background:var(--bg2)}
+.pres small{display:block;color:var(--mute);font-size:13px}
+.where{display:flex;align-items:center;gap:10px;background:var(--bg2);border-radius:12px;padding:8px 8px 8px 12px;font-size:14px}
+.where span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.where .btn{height:36px;background:var(--bg)}
+.picking{cursor:crosshair}
+.quick{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.quick button{height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--line);background:var(--bg2);font-weight:600;font-size:14px;white-space:nowrap}
+.quick button:hover{background:var(--lime);color:var(--green)}
+.walkopt{cursor:default}
+.walk.big{min-width:46px;height:34px;display:grid;place-items:center;font-size:15px;border-radius:9px}

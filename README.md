@@ -30,4 +30,22 @@ Update: `git pull && docker compose up -d --build`. Only the app files are copie
 
 **GitHub Pages** also works as-is: Settings → Pages → Deploy from branch `main` / root.
 
+## Auto-deploy
+
+On every push to `main`, a self-hosted GitHub Actions runner on the server pulls and rebuilds (`.github/workflows/deploy.yml`). No ports need to be open — the runner polls GitHub.
+
+One-time setup on the server:
+1. Clone into the deploy dir and add `.env`:
+   ```sh
+   git clone https://github.com/schto173/wuld /srv/docker/wuld
+   cd /srv/docker/wuld && cp .env.example .env   # STACK, DOMAIN
+   docker compose up -d --build
+   ```
+2. Register a runner: repo → Settings → Actions → Runners → New self-hosted runner, follow the shown commands, then install it as a service (`./svc.sh install && ./svc.sh start`) so it survives reboots.
+3. Repo → Settings → Secrets and variables → Actions → Variables → add `DEPLOY_DIR` = `/srv/docker/wuld` (skip if you used `~/srv/docker/wuld`).
+
+After that, every push deploys itself. You can also trigger one by hand from the Actions tab (Run workflow).
+
+Prefer SSH from the cloud runner instead of a self-hosted one? Replace the job with an `appleboy/ssh-action` step using `SSH_HOST` / `SSH_USER` / `SSH_KEY` secrets that runs the same `git reset --hard && docker compose up -d --build`.
+
 Map © OpenStreetMap contributors (tile.openstreetmap.org — fine for personal use).

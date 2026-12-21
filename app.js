@@ -1012,7 +1012,7 @@ function renderActive() {
 }
 
 /* ---------- self-update: an installed app often resumes for days without restarting ---------- */
-const VER_FILES = ['index.html', 'app.js', 'app.css'];
+const VER_FILES = ['index.html']; // index.html is never cached (by Cloudflare either) and carries the build version
 async function fingerprint() {
   const parts = await Promise.all(VER_FILES.map(f => fetch(f, { method: 'HEAD', cache: 'no-store' })
     .then(r => r.ok ? (r.headers.get('etag') || r.headers.get('last-modified') || '') : '').catch(() => '')));
@@ -1039,5 +1039,5 @@ try { if (sessionStorage.getItem('wuld.updated')) { sessionStorage.removeItem('w
 /* ---------- start ---------- */
 if (/[?&]v=\d+/.test(location.search)) { history.replaceState(null, '', location.pathname); setTimeout(() => toast('App updated to the newest version'), 600); }
 drawPlaces(); render(); startGeo();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js?v=__V__').catch(() => {});
 }

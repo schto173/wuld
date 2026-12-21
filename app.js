@@ -672,7 +672,7 @@ function renderPlace(v) {
     <button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>`;
   if (v.err || v.cons?.length === 0) { // routing failed or found nothing (often: it's too close) → walking is the answer
     const w = walkOpt(p);
-    if (w) return h + `<ul class="deps">${w}</ul><p class="hint">It's close: walking is the way.</p>`;
+    if (w) return h + `<ul class="deps">${w}</ul><p class="hint">${v.walkOnly ? 'Close enough to walk. The route is on the map.' : "It's close: walking is the way."}</p>`;
     return h + (v.offline ? errBanner(v.err) : '<p class="empty">No public transport connection found right now.</p>');
   }
   if (!v.cons) return h + '<p class="empty">Finding the best connections…</p>';
@@ -739,7 +739,12 @@ function openStop(stop) {
 async function openPlace(p, cons) {
   setView({ type: 'place', place: p, cons: cons?.length ? cons : null });
   showBest();
-  if (dist(here(), p) < 350) { S.view.cons = []; render(); return; }
+  if (walkMin(dist(here(), p)) <= 10) { // walkable: just show the walk
+    S.view.cons = []; S.view.walkOnly = true; render();
+    const from = here(), leg = { type: 'WALK', from: { name: '', lat: from.lat, lon: from.lon }, to: { name: p.name, lat: p.lat, lon: p.lon }, walk: Math.round(dist(from, p) * 1.3) };
+    fit(drawConn({ legs: [leg] }, p).concat([[from.lat, from.lon]]), 17);
+    return;
+  }
   try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { const firstTime = !S.view.shown; S.view.cons = cons; render(); if (firstTime || !cons.includes(S.view.shown)) showBest(); } }
   catch (e) { if (S.view.place === p) { S.view.err = e.message; S.view.offline = !navigator.onLine || /HTTP|fetch|network/i.test(e.message); render(); } }
 }

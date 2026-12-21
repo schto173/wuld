@@ -192,3 +192,24 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .destm::before{content:"";position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#ff6f59;border:3px solid #fff;box-sizing:border-box}
 .destm span{position:absolute;left:10px;top:9px;width:10px;height:10px;border-radius:50%;background:#fff}
 .conn.shown{background:color-mix(in srgb,var(--lime) 55%,transparent);border-radius:12px;padding-inline:8px}
+
+/* active trip */
+#activeCard{display:flex;align-items:center;gap:10px;width:100%;max-width:640px;margin:2px auto 0;padding:8px 12px;min-height:56px;border:0;border-radius:18px;background:var(--green);color:#fff;text-align:left;box-shadow:var(--shadow)}
+#activeCard .ac-txt{flex:1;min-width:0}
+#activeCard b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#activeCard small{display:block;font-size:12.5px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#activeCard .ac-when{text-align:right;font-variant-numeric:tabular-nums}
+#activeCard .ac-when b{font:700 22px/1 "Inter Tight",sans-serif}
+#activeCard .walk{background:rgba(255,255,255,.18);color:#fff}
+#activeCard.risk{background:#b3261e}
+.now-card{display:flex;align-items:center;gap:12px;background:var(--lime);color:var(--green);border-radius:16px;padding:14px;margin:4px 0 12px}
+.now-card>div{flex:1}
+.now-card b{display:block;font-size:18px}
+.now-card small{display:block;font-size:13.5px;opacity:.85}
+.now-card .when b{font:700 26px/1 "Inter Tight",sans-serif}
+.now-card.risk{background:#ffe1dc;color:#7a2416}
+.now-card .warn{font-weight:600;margin-top:4px}
+.legs .past{opacity:.45}
+.legs .cur .dep{background:color-mix(in srgb,var(--lime) 55%,transparent);border-radius:12px;padding-inline:8px}
+.btn.wide{width:100%}
+.golive{padding:6px 0 10px}

@@ -255,7 +255,7 @@ function stopIcon(s, sel) {
 function drawStops() {
   stopLayer.clearLayers();
   const z = map.getZoom();
-  if (S.view.type === 'trip' || S.view.type === 'conn' || S.view.type === 'place' || z < 13) return;
+  if (S.view.type === 'trip' || S.view.type === 'conn' || S.view.type === 'place' || S.view.type === 'active' || z < 13) return;
   const routeOnly = S.view.type === 'stop' && S.view.far; // a route is drawn: only show the chosen stop
   const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
   const minScore = z >= 15 ? 0 : z === 14 ? 6 : 10; // zoomed out: only the busy ones
@@ -272,7 +272,7 @@ function drawStops() {
 const vehicles = new Map(); // jid -> {marker, from, to, t0, data}
 function setVehicles(list) {
   const seen = new Set(), now = performance.now();
-  const selJid = S.view.type === 'trip' ? S.view.jid : null;
+  const selJid = S.view.type === 'trip' ? S.view.jid : S.view.type === 'active' ? list[0]?.jid : null;
   for (const v of list) {
     seen.add(v.jid); v.sel = v.jid === selJid;
     let e = vehicles.get(v.jid);
@@ -303,6 +303,11 @@ requestAnimationFrame(tick);
 let radarBusy = false;
 async function refreshVehicles() {
   if (document.hidden || radarBusy) return;
+  if (S.view.type === 'active') { // only the vehicle of the leg you're on / waiting for
+    const st = S.active && tripState(S.active), l = st && !st.done && S.active.legs.slice(st.i).find(x => x.type === 'JNY');
+    setVehicles(l?.pos ? [{ jid: l.jid, line: l.line, color: l.color, fg: l.fg, kind: l.kind, direction: l.direction, pos: l.pos, sel: true }] : []);
+    return;
+  }
   if (S.view.type === 'trip') { // only the selected vehicle
     const t = S.view.trip; if (t?.pos) setVehicles([{ jid: t.jid, line: t.line, color: t.color, fg: t.fg, kind: t.kind, direction: t.direction, pos: t.pos }]);
     else setVehicles([]);
@@ -441,7 +446,8 @@ function depRow({ d, next }, opts = {}) {
   const wm = !opts.noWalk && d.stop.dist != null ? walkMin(d.stop.dist) : null;
   const tooLate = wm && minsTo(d.when) < wm - 1;
   const g = S.guessRoutes?.cons.find(c => c.firstJid === d.jid);
-  const tag = g ? `→ ${esc(S.guess.name)} · ${hhmm(g.arr)}` : '';
+  const mine = S.active?.legs.find(l => l.jid === d.jid);
+  const tag = mine ? `Your trip · get off ${esc(short(mine.to.name))}` : g ? `→ ${esc(S.guess.name)} · ${hhmm(g.arr)}` : '';
   const nextTxt = next.length ? ' · then ' + next.map(n => minsTo(n.when) < 60 ? minsTo(n.when) + "'" : hhmm(n.when)).join(', ') : '';
   const where = opts.noWalk ? (d.platform ? 'Platform ' + esc(d.platform) : '') : `${esc(d.stop.name)}${wm ? ' · ' + wm + ' min walk' : ''}`;
   return `<li><button class="dep${tooLate ? ' gone' : ''}" data-row="${i}">${badge(d)}
@@ -459,7 +465,8 @@ function connRow(c) {
     <span><div class="chips">${chips}</div>
     <div class="sub">${hhmm(c.dep)} → ${hhmm(c.arr)} · ${Math.round((c.arr - c.dep) / 60000)} min${c.chg ? ' · ' + c.chg + ' change' + (c.chg > 1 ? 's' : '') : ' · direct'}</div>
     ${pt ? `<div class="sub">${esc(pt.line)} from ${esc(pt.from.name)} ${hhmm(pt.dep)}${pt.delay > 0 ? ` <span class="lateTxt">+${pt.delay}</span>` : ''}</div>` : ''}</span>
-    <span class="when">${m <= 0 ? '<b class="now">now</b>' : m < 60 ? `<b>${m}<small> min</small></b>` : `<b>${hhmm(leave)}</b>`}<small>leave</small></span></button></li>`;
+    <span class="when">${m <= 0 ? '<b class="now">now</b>' : m < 60 ? `<b>${m}<small> min</small></b>` : `<b>${hhmm(leave)}</b>`}<small>leave</small></span></button></li>`
+    + (shown && (S.view.type === 'place' || S.view.type === 'stop') ? '<li class="golive"><button class="btn pri wide" data-act="startshown">Start this trip</button></li>' : '');
 }
 function walkOpt(to) { // walking beats the bus for short hops
   const m = dist(here(), to), w = walkMin(m);
@@ -475,8 +482,8 @@ const back = '<button class="back" data-act="back" aria-label="Back"><svg viewBo
 function render() {
   rowData = [];
   const v = S.view;
-  $('#sheetBody').innerHTML = v.type === 'near' ? renderNear() : v.type === 'stop' ? renderStop(v) : v.type === 'trip' ? renderTrip(v) : v.type === 'place' ? renderPlace(v) : v.type === 'conn' ? renderConn(v) : '';
-  renderChips();
+  $('#sheetBody').innerHTML = v.type === 'near' ? renderNear() : v.type === 'stop' ? renderStop(v) : v.type === 'trip' ? renderTrip(v) : v.type === 'place' ? renderPlace(v) : v.type === 'conn' ? renderConn(v) : v.type === 'active' ? renderActive() : '';
+  renderChips(); renderActiveCard();
 }
 function renderNear() {
   const first = S.nearStops[0];
@@ -539,7 +546,7 @@ function renderConn(v) {
       h += `<li class="walkleg">Walk ${walkMin(l.walk)} min · ${l.walk} m${l.to.name ? ' to ' + esc(l.to.name) : ''}</li>`;
     }
   }
-  return h + '</ul>';
+  return h + '</ul><div class="acts"><button class="btn pri wide" data-act="startconn">Start this trip</button></div>';
 }
 function renderTrip(v) {
   const t = v.trip, d = v.dep || {};
@@ -824,6 +831,9 @@ document.addEventListener('click', e => {
       break;
     }
     case 'settings': settingsDialog(); break;
+    case 'startconn': startTrip(S.view.conn, S.view.from?.type === 'place' ? S.view.from.place : S.view.from?.type === 'stop' ? S.view.from.stop : null); break;
+    case 'startshown': startTrip(S.view.shown, S.view.type === 'place' ? S.view.place : S.view.stop); break;
+    case 'endtrip': endTrip(); break;
     case 'geo': S.geoErr = { code: 'slow' }; render(); startGeo(); break;
     case 'addplace': placeDialog(null, 'where'); break;
     case 'savestop': placeDialog({ lat: S.view.stop.lat, lon: S.view.stop.lon, addr: S.view.stop.name, name: S.view.stop.name.split(',').pop().trim(), stopId: S.view.stop.id }, 'name'); break;
@@ -867,6 +877,111 @@ setInterval(() => {
   else if (S.view.type === 'stop') loadStop(S.view.stop);
 }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (Date.now() - S.depsAt > 30000) loadNear(); refreshVehicles(); } });
+
+/* ---------- active trip: the connection you're taking, pinned on top and tracked live ---------- */
+const short = n => String(n || '').replace(/^Luxembourg,\s*/, '');
+const ptOf = x => ({ id: x.id, name: x.name, lat: x.lat, lon: x.lon });
+function loadActive() {
+  const a = load('active', null); if (!a) return null;
+  const d = x => x ? new Date(x) : null;
+  a.legs = a.legs.map(l => ({ ...l, dep: d(l.dep), arr: d(l.arr), dep0: d(l.dep0), arr0: d(l.arr0) }));
+  a.dep = d(a.dep); a.arr = d(a.arr);
+  return Date.now() - a.arr > 15 * 60000 ? null : a;
+}
+S.active = loadActive();
+const saveActive = () => save('active', S.active);
+function startTrip(c, dest) {
+  if (!c) return;
+  S.active = {
+    legs: c.legs.map(l => ({ type: l.type, line: l.line, color: l.color, fg: l.fg, kind: l.kind, direction: l.direction, jid: l.jid, platform: l.platform, walk: l.walk,
+      delay: l.delay, from: ptOf(l.from), to: ptOf(l.to), dep: l.dep, arr: l.arr, dep0: l.dep, arr0: l.arr, line_: l.line_ })),
+    dep: c.dep, arr: c.arr, chg: c.chg, dest: dest ? { name: dest.name, lat: dest.lat, lon: dest.lon } : null,
+  };
+  saveActive(); toast('Trip started. Tracking it live.'); openActive(); trackActive();
+}
+function endTrip() { S.active = null; save('active', null); if (S.view.type === 'active') goNear(); else render(); }
+function tripState(a) {
+  const now = Date.now(), legs = a.legs;
+  const i = legs.findIndex(l => l.arr.getTime() > now);
+  if (i < 0) return { done: true };
+  const l = legs[i], nextJ = legs.slice(i).find(x => x.type === 'JNY');
+  // connection at risk: the next vehicle leaves before you can get there
+  let risk = false;
+  for (let k = i; k < legs.length - 1; k++) if (legs[k].type === 'JNY') { const n = legs.slice(k + 1).find(x => x.type === 'JNY'); const walkBetween = legs.slice(k + 1, legs.indexOf(n)).reduce((s, w) => s + (w.arr0 - w.dep0), 0); if (n && legs[k].arr.getTime() + walkBetween > n.dep.getTime() + 30000) risk = true; }
+  if (l.type === 'JNY') {
+    if (now < l.dep) return { i, l, phase: 'wait', text: `${l.line} from ${short(l.from.name)}`, at: l.dep, sub: (l.platform ? 'Platform ' + l.platform + ' · ' : '') + 'towards ' + l.direction, risk };
+    return { i, l, phase: 'ride', text: `Get off at ${short(l.to.name)}`, at: l.arr, sub: `On ${l.line} towards ${l.direction}`, risk };
+  }
+  return { i, l, phase: 'walk', text: nextJ ? `Walk to ${short(nextJ.from.name)}` : `Walk to ${a.dest ? a.dest.name : short(l.to.name)}`,
+    at: nextJ ? nextJ.dep : l.arr, sub: nextJ ? `${nextJ.line} leaves ${hhmm(nextJ.dep)}` : `Arrive ${hhmm(l.arr)}`, risk, nextJ };
+}
+let trackBusy = false;
+async function trackActive() { // refresh live times + vehicle position of the legs still ahead
+  const a = S.active; if (!a || trackBusy || document.hidden) return;
+  const st = tripState(a);
+  if (st.done) { if (Date.now() - a.arr > 10 * 60000) endTrip(); else render(); return; }
+  trackBusy = true;
+  const todo = a.legs.filter(l => l.type === 'JNY' && l.jid && l.arr.getTime() > Date.now() - 60000).slice(0, 2);
+  await Promise.all(todo.map(async l => {
+    try {
+      const t = await API.trip(l.jid);
+      const fi = t.stops.findIndex(s => s.id === l.from.id || s.name === l.from.name);
+      const ti = t.stops.findIndex((s, k) => k > fi && (s.id === l.to.id || s.name === l.to.name));
+      if (fi >= 0) { const s = t.stops[fi]; l.dep = s.dep || s.arr || l.dep; l.delay = Math.round((l.dep - l.dep0) / 60000); }
+      if (ti >= 0) { const s = t.stops[ti]; l.arr = s.arr || s.dep || l.arr; l.stopsLeft = t.stops.slice(fi + 1, ti + 1).filter(s => (s.arr || s.dep) > Date.now()).length; }
+      l.pos = t.pos;
+    } catch {}
+  }));
+  // walks follow the leg before them
+  a.legs.forEach((l, k) => { if (l.type !== 'JNY' && k > 0) { const prev = a.legs[k - 1]; const dur = l.arr0 - l.dep0; l.dep = prev.arr; l.arr = new Date(prev.arr.getTime() + dur); } });
+  a.arr = a.legs[a.legs.length - 1].arr;
+  saveActive(); trackBusy = false;
+  render(); refreshVehicles();
+}
+setInterval(trackActive, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) trackActive(); });
+function renderActiveCard() {
+  const el = $('#activeCard'), a = S.active;
+  if (!a || S.view.type === 'active') { el.hidden = true; return; }
+  el.hidden = false;
+  const st = tripState(a);
+  if (st.done) { el.innerHTML = `<span class="ac-txt"><b>Arrived${a.dest ? ' at ' + esc(a.dest.name) : ''}</b><small>Tap to close</small></span>`; el.dataset.done = '1'; return; }
+  delete el.dataset.done;
+  const m = minsTo(st.at);
+  el.classList.toggle('risk', !!st.risk);
+  el.innerHTML = `${st.l.type === 'JNY' ? badge(st.l) : st.nextJ ? badge(st.nextJ) : '<span class="walk">walk</span>'}
+    <span class="ac-txt"><b>${esc(st.text)}</b><small>${st.risk ? 'Connection at risk · ' : ''}${esc(st.sub)}</small></span>
+    <span class="ac-when"><b>${m <= 0 ? 'now' : m < 60 ? m + '′' : hhmm(st.at)}</b><small>${hhmm(st.at)}</small></span>`;
+}
+$('#activeCard').addEventListener('click', () => { if ($('#activeCard').dataset.done) endTrip(); else openActive(); });
+function openActive() {
+  if (!S.active) return;
+  setView({ type: 'active' });
+  const a = S.active;
+  fit(drawConn({ legs: a.legs }, a.dest).concat(S.me ? [[S.me.lat, S.me.lon]] : []), 16);
+  refreshVehicles();
+}
+function renderActive() {
+  const a = S.active; if (!a) return '<p class="empty">No trip running.</p>';
+  const st = tripState(a);
+  const late = Math.round((a.arr - a.legs[a.legs.length - 1].arr0) / 60000);
+  let h = `<div class="sh">${back}<div class="grow"><h2>${a.dest ? 'To ' + esc(a.dest.name) : 'Your trip'}</h2>
+    <p>Arrive ${hhmm(a.arr)}${late > 0 ? ` <span class="lateTxt">+${late}</span>` : ''} · ${a.chg ? a.chg + ' change' + (a.chg > 1 ? 's' : '') : 'direct'}</p></div>
+    <button class="star" data-act="endtrip">End</button></div>`;
+  if (st.done) return h + `<div class="now-card"><b>You've arrived.</b></div>`;
+  const m = minsTo(st.at);
+  h += `<div class="now-card${st.risk ? ' risk' : ''}"><div><b>${esc(st.text)}</b><small>${esc(st.sub)}${st.phase === 'ride' && st.l.stopsLeft ? ` · ${st.l.stopsLeft} stop${st.l.stopsLeft > 1 ? 's' : ''} to go` : ''}</small>
+    ${st.risk ? '<small class="warn">Your connection is at risk: the earlier vehicle is late.</small>' : ''}</div><span class="when"><b>${m <= 0 ? 'now' : m < 60 ? m + '<small> min</small>' : hhmm(st.at)}</b></span></div><ul class="legs">`;
+  a.legs.forEach((l, k) => {
+    const past = k < st.i, cur = k === st.i;
+    if (l.type === 'JNY') {
+      h += `<li class="jny${past ? ' past' : ''}${cur ? ' cur' : ''}"><div class="dep">${badge(l)}<span><div class="dir">${esc(l.direction)}</div>
+        <div class="sub">${hhmm(l.dep)} ${esc(short(l.from.name))}${l.platform ? ' · Pl. ' + esc(l.platform) : ''}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
+        <div class="sub">${hhmm(l.arr)} ${esc(short(l.to.name))}</div></span><span></span></div></li>`;
+    } else if (l.walk > 30) h += `<li class="walkleg${past ? ' past' : ''}">Walk ${walkMin(l.walk)} min${l.to.name ? ' to ' + esc(short(l.to.name)) : ''}</li>`;
+  });
+  return h + '</ul><p class="hint">Live times update every 20 s. The trip stays pinned until you arrive.</p>';
+}
 
 /* ---------- self-update: an installed app often resumes for days without restarting ---------- */
 const VER_FILES = ['index.html', 'app.js', 'app.css'];

@@ -99,7 +99,7 @@ function drawPlaces() {
 /* stops: icon per transport type, size by how busy the stop is */
 const MODES = {
   train: { c: '#b5121b', i: '<rect x="6" y="3" width="12" height="13" rx="4"/><path d="M6 10h12M9 20l2-4M15 20l-2-4"/><circle cx="9" cy="13" r=".6"/><circle cx="15" cy="13" r=".6"/>' },
-  tram:  { c: '#c55302', i: '<rect x="6" y="7" width="12" height="11" rx="3"/><path d="M9 3h6M12 3v4M6 12h12M9 21l1.5-3M15 21l-1.5-3"/>' },
+  tram:  { c: TRAM_ORANGE, i: '<rect x="6" y="7" width="12" height="11" rx="3"/><path d="M9 3h6M12 3v4M6 12h12M9 21l1.5-3M15 21l-1.5-3"/>' },
   bus:   { c: '#0a7d5e', i: '<rect x="5" y="3" width="14" height="15" rx="3"/><path d="M5 11h14M8 21v-3M16 21v-3"/><circle cx="8.5" cy="14.5" r=".6"/><circle cx="15.5" cy="14.5" r=".6"/>' },
 };
 S.upcoming = new Map(); // stop id -> departures in the next hour (known for stops whose board we loaded)

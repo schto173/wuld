@@ -10,7 +10,7 @@
    - Lines that share a street get side-by-side lanes (right of travel), eased in and out — never a jump. */
 
 function etaTxt(l) { const m = minsTo(l.when); return m <= 0 ? 'now' : m + '′'; } // minutes until it's at the stop
-const LINE_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#0fa3b1', '#f032e6', '#9a6324', '#2f7d32', '#800000', '#1a237e', '#827717'];
+const LINE_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#00695c', '#911eb4', '#0fa3b1', '#f032e6', '#9a6324', '#2f7d32', '#800000', '#1a237e', '#827717'];
 const DEFAULT_LINES = 4;          // shown on the map without tapping anything
 const WIN = {                     // how much of each line to draw around the stop (metres of route)
   bus:   { back: 2500, fwd: 3500 },
@@ -201,7 +201,7 @@ async function loadStopLines(v) {
     if (seen.size >= 10) break;
   }
   v.colorOf = v.colorOf || new Map(); // one colour per line number, kept while you look at this stop
-  for (const d of seen.values()) if (!v.colorOf.has(d.line)) v.colorOf.set(d.line, LINE_COLORS[v.colorOf.size % LINE_COLORS.length]);
+  for (const d of seen.values()) if (!v.colorOf.has(d.line)) v.colorOf.set(d.line, d.kind === 'tram' ? TRAM_ORANGE : LINE_COLORS[[...v.colorOf.values()].filter(c => c !== TRAM_ORANGE).length % LINE_COLORS.length]);
   if (!v.plat && [...seen.values()].some(d => d.kind !== 'bus')) v.plat = await railPlatforms(v.stop);
   const lines = await Promise.all([...seen.values()].map(d => prepLine(v, d).catch(() => null)));
   v.linesBusy = false;

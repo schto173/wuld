@@ -394,7 +394,7 @@ function tripState(a) {
   let risk = false;
   for (let k = i; k < legs.length - 1; k++) if (legs[k].type === 'JNY') { const n = legs.slice(k + 1).find(x => x.type === 'JNY'); const walkBetween = legs.slice(k + 1, legs.indexOf(n)).reduce((s, w) => s + (w.arr0 - w.dep0), 0); if (n && legs[k].arr.getTime() + walkBetween > n.dep.getTime() + 30000) risk = true; }
   if (l.type === 'JNY') {
-    if (now < l.dep) return { i, l, phase: 'wait', text: `${l.line} from ${short(l.from.name)}`, at: l.dep, sub: (l.platform ? 'Platform ' + l.platform + ' · ' : '') + 'towards ' + l.direction, risk };
+    if (now < l.dep) return { i, l, phase: 'wait', text: `${l.line} from ${short(l.from.name)}`, at: l.dep, sub: (l.platform ? (l.kind === 'train' ? 'Track ' : 'Quai ') + l.platform + ' · ' : '') + 'towards ' + l.direction, risk };
     return { i, l, phase: 'ride', text: `Get off at ${short(l.to.name)}`, at: l.arr, sub: `On ${l.line} towards ${l.direction}`, risk };
   }
   return { i, l, phase: 'walk', text: nextJ ? `Walk to ${short(nextJ.from.name)}` : `Walk to ${a.dest ? a.dest.name : short(l.to.name)}`,
@@ -484,7 +484,7 @@ function renderActive() {
     const past = k < st.i, cur = k === st.i;
     if (l.type === 'JNY') {
       h += `<li class="jny${past ? ' past' : ''}${cur ? ' cur' : ''}"><div class="dep">${badge(l)}<span><div class="dir">${esc(l.direction)}</div>
-        <div class="sub">${hhmm(l.dep)} ${esc(short(l.from.name))}${l.platform ? ' · Pl. ' + esc(l.platform) : ''}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
+        <div class="sub">${hhmm(l.dep)} ${platPill(l)}${esc(short(l.from.name))}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
         <div class="sub">${hhmm(l.arr)} ${esc(short(l.to.name))}</div></span><span></span></div></li>`;
     } else if (l.walk > 30) h += `<li class="walkleg${past ? ' past' : ''}">Walk ${walkMin(l.walk)} min${l.to.name ? ' to ' + esc(short(l.to.name)) : ''}</li>`;
   });

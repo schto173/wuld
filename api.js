@@ -63,7 +63,8 @@ function decodePoly(str) { // Google polyline algorithm, precision 1e5, lat firs
   return out;
 }
 const rgb = c => c && 'r' in c ? `rgb(${c.r},${c.g},${c.b})` : null;
-const PALETTE = ['#00897b', '#3949ab', '#d81b60', '#6d4c41', '#00838f', '#7b1fa2', '#c62828', '#2e7d32', '#ef6c00', '#455a64'];
+const PALETTE = ['#00897b', '#3949ab', '#d81b60', '#6d4c41', '#00838f', '#7b1fa2', '#c62828', '#2e7d32', '#558b2f', '#455a64'];
+const TRAM_ORANGE = '#f07d00'; // trams in Luxembourg are orange on every map people know
 function product(common, prodX) {
   const p = common.prodL?.[prodX] || {}, ctx = p.prodCtx || {};
   const cls = p.cls || 0;
@@ -72,7 +73,7 @@ function product(common, prodX) {
   if (line.length > 6) line = line.slice(0, 6);
   const ico = common.icoL?.[p.icoX] || {};
   let h = 0; for (const c of line) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return { line, kind, color: rgb(ico.bg) || (kind === 'train' ? '#b5121b' : PALETTE[h % PALETTE.length]), fg: rgb(ico.fg) || '#fff', name: String(p.name || '').trim() };
+  return { line, kind, color: kind === 'tram' ? TRAM_ORANGE : rgb(ico.bg) || (kind === 'train' ? '#b5121b' : PALETTE[h % PALETTE.length]), fg: kind === 'tram' ? '#fff' : rgb(ico.fg) || '#fff', name: String(p.name || '').trim() };
 }
 function parseLoc(l) { return { id: String(l.extId || l.lid), lid: l.lid, name: String(l.name || '').trim(), ...crd(l.crd), dist: l.dist, isStop: l.type === 'S', pCls: l.pCls || 0, lines: (l.pRefL || []).length }; }
 

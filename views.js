@@ -159,6 +159,7 @@ function renderPlace(v) {
   if (p.isStop) h += `<div class="acts" style="justify-content:flex-start"><button class="btn" data-act="placedeps">Departures from ${esc(p.name)}</button></div>`;
   return h;
 }
+const platPill = l => l.platform ? `<span class="plpill" style="--c:${esc(l.color)}" title="${l.kind === 'train' ? 'Track' : 'Quai'} ${esc(l.platform)}">${esc(l.platform)}</span> ` : '';
 function renderConn(v) {
   const c = v.conn;
   let h = `<div class="sh">${back}<div class="grow"><h2>${hhmm(c.dep)} → ${hhmm(c.arr)}</h2><p>${Math.round((c.arr - c.dep) / 60000)} min · ${c.chg ? c.chg + ' change' + (c.chg > 1 ? 's' : '') : 'direct'}</p></div></div><ul class="legs">`;
@@ -166,7 +167,7 @@ function renderConn(v) {
     if (l.type === 'JNY') {
       const i = rowData.push({ t: 'leg', l }) - 1;
       h += `<li class="jny"><button class="dep" data-row="${i}">${badge(l)}<span><div class="dir">${esc(l.direction)}</div>
-        <div class="sub">${hhmm(l.dep)} ${esc(l.from.name)}${l.platform ? ' · Pl. ' + esc(l.platform) : ''}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
+        <div class="sub">${hhmm(l.dep)} ${platPill(l)}${esc(l.from.name)}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
         <div class="sub">${hhmm(l.arr)} ${esc(l.to.name)}</div></span><span class="when"><small>live ›</small></span></button></li>`;
     } else if (l.walk > 30) {
       h += `<li class="walkleg">Walk ${walkMin(l.walk)} min · ${l.walk} m${l.to.name ? ' to ' + esc(l.to.name) : ''}</li>`;
@@ -293,12 +294,14 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
   const pts = [];
   for (const l of c.legs) {
     if (l.type === 'JNY') {
-      const ll = l.line_?.length ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      let ll = l.line_?.length ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      if (l.kind !== 'bus' && ll.length > 2) ll = despur(ll, [l.from, l.to]);
       L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
       L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
       arrowsAlong(ll, l.color, { first: 80, every: 500 });
       pts.push(...ll);
-      for (const [st, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
+      if (l.platform) boardPill(l);
+      for (const [st, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: l.platform && st === l.from ? 'left' : 'top', offset: l.platform && st === l.from ? [-8, 0] : [0, -6], permanent: true }).addTo(routeLayer);
     } else if (l.from.lat && l.to.lat) {
       const ll = l.line_?.length > 1 ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
       const casing = L.polyline(ll, { color: '#fff', weight: 8, opacity: .85, interactive: false }).addTo(routeLayer);
@@ -312,6 +315,11 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
   }
   if (dest) { destPin(dest).addTo(routeLayer); pts.push([dest.lat, dest.lon]); }
   return pts;
+}
+// where you get on: the platform/quai number, on the train's actual track where OSM knows it
+function boardPill(l) {
+  const m = L.marker([l.from.lat, l.from.lon], { icon: L.divIcon({ className: '', html: `<div class="platlbl on board" style="background:${esc(l.color)}">${esc(l.platform)}</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: 750 }).addTo(routeLayer);
+  if (l.kind !== 'bus' && l.from.id) railPlatforms(l.from).then(p => { const t = p[platNo(l.platform)]; if (t && routeLayer.hasLayer(m)) m.setLatLng([t.lat, t.lon]); });
 }
 // place / stop view: always show the destination, and the best upcoming connection right on the map
 function showBest() {

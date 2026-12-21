@@ -274,7 +274,7 @@ async function loadStopLines(v) {
 }
 
 /* --- lanes: offset only where lines really share a street, by direction --- */
-function corridorLanes(lls) {
+function corridorLanes(lls, side = lls.map((_, i) => i)) {
   const CELL = .00012, key = (la, lo) => Math.floor(la / CELL) + ':' + Math.floor(lo / (CELL / .65));
   const dirs = lls.map(ll => ll.map((p, k) => {
     const a = ll[Math.max(0, k - 2)], b = ll[Math.min(ll.length - 1, k + 2)];
@@ -291,7 +291,7 @@ function corridorLanes(lls) {
       if (cs > .75) { same.add(j); shared = true; } else if (cs < -.75) shared = true;
     }
     if (!shared) return 0;                                    // alone on this street: centred on it
-    return ([...same].filter(j => j < i).length + .5) * LANE_M; // shared: own lane, right of travel
+    return ([...same].filter(j => side[j] < side[i] || (side[j] === side[i] && j < i)).length + .5) * LANE_M; // shared: own lane, in platform order
   }), 8));
 }
 
@@ -302,7 +302,15 @@ function drawStopLines(v) {
   const picked = shownLines(v).filter(l => l.path?.length > 1);
   if (!picked.length) return;
   const D = picked.map(l => densify(l.path, 8));
-  const offs = corridorLanes(D);
+  // lane order follows where each line leaves from: the platform further right (seen in its direction of
+  // travel) keeps the outer lane, so lines leaving side by side never cross where they share the track/street
+  const side = picked.map((l, i) => {
+    const ll = D[i], k = nearIx(ll, l.stopPt), a = ll[Math.max(0, k - 3)], b = ll[Math.min(ll.length - 1, k + 3)];
+    const e = (b[1] - a[1]) * .65, n = b[0] - a[0], h = Math.hypot(e, n) || 1;
+    const dx = (l.stopPt.lon - v.stop.lon) * .65, dy = l.stopPt.lat - v.stop.lat;
+    return (n / h) * dx - (e / h) * dy; // > 0: right of travel
+  });
+  const offs = corridorLanes(D, side);
   const parts = picked.map((l, i) => {
     const ll = offsetLine(D[i], offs[i]), cum = cumOf(D[i]);
     const iStop = ixAt(cum, l.sStop), iVeh = l.sVeh != null ? Math.min(ixAt(cum, l.sVeh), iStop) : null;

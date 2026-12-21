@@ -239,3 +239,8 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .arw.faded{opacity:.55}
 .zlo .arw{width:12px;height:12px}
 .zlo .arw::after{width:4px;height:4px}
+
+.veh{position:relative}
+.veh em{position:absolute;left:50%;top:100%;transform:translate(-50%,3px);font:700 10.5px/1 Inter,sans-serif;font-style:normal;background:var(--bg);color:var(--ink);padding:2px 4px;border-radius:5px;box-shadow:0 1px 2px rgba(0,0,0,.35);white-space:nowrap}
+.zlo .veh:not(.sel) em{display:none}
+.originlbl{position:absolute;transform:translate(-50%,-140%);white-space:nowrap;background:#8e9a96;color:#fff;font:600 10.5px/1 Inter,sans-serif;padding:3px 6px;border-radius:7px;border:2px solid #fff;opacity:.9}

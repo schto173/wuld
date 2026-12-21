@@ -223,7 +223,7 @@ const vehLayer = L.layerGroup().addTo(map);
 let meMarker = null;
 
 const icon = (cls, html = '', size = 14) => L.divIcon({ className: '', html: `<div class="${cls}">${html}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
-const vehIcon = v => L.divIcon({ className: '', html: `<div class="veh ${v.kind}${v.sel ? ' sel' : ''}" style="background:${esc(v.color)};color:${esc(v.fg)}">${esc(v.line)}</div>`, iconSize: [34, 22], iconAnchor: [17, 11] });
+const vehIcon = v => L.divIcon({ className: '', html: `<div class="veh ${v.kind}${v.sel ? ' sel' : ''}${v.dim ? ' dim' : ''}" style="background:${esc(v.color)};color:${esc(v.fg)}">${esc(v.line)}</div>`, iconSize: [34, 22], iconAnchor: [17, 11] });
 
 function drawMe() {
   if (!S.me) return;
@@ -266,7 +266,7 @@ function drawStops() {
   stopLayer.clearLayers();
   const z = map.getZoom();
   if (S.view.type === 'trip' || S.view.type === 'conn' || S.view.type === 'place' || S.view.type === 'active' || z < 13) return;
-  const routeOnly = S.view.type === 'stop' && S.view.far; // a route is drawn: only show the chosen stop
+  const routeOnly = S.view.type === 'stop'; // the stop's lines are drawn: only show the chosen stop
   const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
   const minScore = z >= 15 ? 0 : z === 14 ? 6 : 10; // zoomed out: only the busy ones
   const list = [...S.stopCache.values()].filter(s => s.id === sel || (!routeOnly && b.contains([s.lat, s.lon]) && stopScore(s) >= minScore))
@@ -293,7 +293,7 @@ function setVehicles(list) {
     } else {
       const cur = e.marker.getLatLng();
       e.from = { lat: cur.lat, lon: cur.lng }; e.to = v.pos; e.t0 = now;
-      if (e.data.sel !== v.sel || e.data.line !== v.line) e.marker.setIcon(vehIcon(v));
+      if (e.data.sel !== v.sel || e.data.dim !== v.dim || e.data.color !== v.color || e.data.line !== v.line) e.marker.setIcon(vehIcon(v));
       e.data = v;
     }
   }
@@ -324,9 +324,22 @@ async function refreshVehicles() {
     else setVehicles([]);
     return;
   }
+  if (S.view.type === 'stop' && S.view.lines?.length && map.getZoom() < 13) { // zoomed out to see whole lines: just this stop's vehicles
+    setVehicles(S.view.lines.filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, sel: true })));
+    return;
+  }
   if (!S.settings.live || map.getZoom() < 13 || S.view.type === 'conn' || S.view.type === 'place') { setVehicles([]); return; }
   radarBusy = true;
-  try { setVehicles(await API.radar(map.getBounds().pad(.15), map.getZoom() >= 15 ? 120 : 250)); } catch {}
+  try {
+    let list = await API.radar(map.getBounds().pad(.15), map.getZoom() >= 15 ? 120 : 250);
+    const v = S.view;
+    if (v.type === 'stop' && v.lines?.length) { // the stop's own vehicles in their colours, the rest greyed out
+      const mine = new Map(v.lines.map(l => [l.jid, l]));
+      list = list.map(x => mine.has(x.jid) ? { ...x, color: mine.get(x.jid).color, fg: '#fff', sel: true } : { ...x, dim: true });
+      for (const l of v.lines) if (l.pos && !list.some(x => x.jid === l.jid)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, sel: true });
+    }
+    setVehicles(list);
+  } catch {}
   radarBusy = false;
 }
 
@@ -443,8 +456,56 @@ async function loadStop(stop) {
   try {
     const deps = await API.board(stop, 180, 40);
     S.upcoming.set(stop.id, deps.filter(d => d.when < Date.now() + 3600000).length);
-    if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); drawStops(); }
+    if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); drawStops(); loadStopLines(S.view); }
   } catch (e) { if (S.view.type === 'stop') { S.view.err = e.message; render(); } }
+}
+/* stop view: every line leaving here soon, colour-coded, with where its next vehicle is and where it goes */
+const LINE_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#0fa3b1', '#f032e6', '#9a6324', '#2f7d32', '#800000', '#1a237e', '#827717'];
+async function loadStopLines(v, fitIt) {
+  if (v.linesBusy || (v.linesAt && Date.now() - v.linesAt < 20000)) return;
+  v.linesBusy = true;
+  const soon = Date.now() + 90 * 60000, seen = new Map();
+  for (const d of [...v.deps].sort((a, b) => a.when - b.when)) {
+    if (d.when > soon || d.when < Date.now() - 60000 || d.cancelled) continue;
+    const k = d.line + '|' + d.direction; if (!seen.has(k)) seen.set(k, d);
+    if (seen.size >= 10) break;
+  }
+  // one colour per line number, kept stable while you look at this stop
+  v.colorOf = v.colorOf || new Map();
+  for (const d of seen.values()) if (!v.colorOf.has(d.line)) v.colorOf.set(d.line, LINE_COLORS[v.colorOf.size % LINE_COLORS.length]);
+  const lines = await Promise.all([...seen.values()].map(async d => {
+    try {
+      const t = await API.trip(d.jid);
+      const geo = t.geo.length ? t.geo : t.stops.map(s => [s.lat, s.lon]);
+      const near = (p, from = 0, to = geo.length - 1) => { let bi = from, bd = Infinity; for (let k = from; k <= to; k++) { const dd = (geo[k][0] - p.lat) ** 2 + ((geo[k][1] - p.lon) * .65) ** 2; if (dd < bd) { bd = dd; bi = k; } } return bi; };
+      const si = t.stops.findIndex(s => s.id === v.stop.id || s.name === v.stop.name);
+      const at = near(si >= 0 ? t.stops[si] : v.stop);
+      const vi = t.pos ? near(t.pos, 0, d.when > Date.now() ? at : geo.length - 1) : null;
+      return { jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line), pos: t.pos,
+        passed: vi != null ? geo.slice(0, vi + 1) : geo.slice(0, at + 1), coming: vi != null && vi < at ? geo.slice(vi, at + 1) : [], going: geo.slice(Math.max(at, vi ?? 0)) };
+    } catch { return null; }
+  }));
+  v.linesBusy = false;
+  if (S.view !== v) return;
+  v.lines = lines.filter(Boolean); v.linesAt = Date.now();
+  drawStopLines(v, fitIt ?? !v.linesFitted); v.linesFitted = true;
+  render(); refreshVehicles();
+}
+function drawStopLines(v, fitIt) {
+  routeLayer.clearLayers();
+  const pts = [[v.stop.lat, v.stop.lon]];
+  const grey = isDark() ? '#7d8a86' : '#8e9a96';
+  for (const l of v.lines) if (l.passed.length > 1) L.polyline(l.passed, { color: grey, weight: 4, opacity: .45, interactive: false }).addTo(routeLayer); // where it has been
+  for (const l of v.lines) if (l.coming.length > 1) { L.polyline(l.coming, { color: l.color, weight: 4, opacity: .4, dashArray: '2 8', interactive: false }).addTo(routeLayer); arrowsAlong(l.coming, l.color, { first: 200, every: 900, max: 5, faded: true }); pts.push(l.coming[0]); }
+  for (const l of v.lines) if (l.going.length > 1) { // where it goes from here: bold
+    L.polyline(l.going, { color: '#fff', weight: 8, opacity: .9, interactive: false }).addTo(routeLayer);
+    L.polyline(l.going, { color: l.color, weight: 5, interactive: false }).addTo(routeLayer);
+    arrowsAlong(l.going, l.color, { first: 90, every: 800, max: 8 }); // first arrow right after the stop: which way it leaves
+    const end = l.going[l.going.length - 1];
+    L.marker(end, { icon: L.divIcon({ className: '', html: `<div class="linelbl" style="background:${esc(l.color)}">${esc(l.line)} → ${esc(short(l.direction))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
+    pts.push(...l.going.slice(0, Math.max(2, Math.round(l.going.length * .35))));
+  }
+  if (fitIt) fit(pts, 15);
 }
 
 /* ---------- rows ---------- */
@@ -470,7 +531,10 @@ function whenHTML(d) {
   else sub = `<small class="rt">${d.delay < 0 ? d.delay + ' · ' : ''}${hhmm(d.when)}</small>`;
   return big + sub;
 }
-const badge = d => `<span class="badge ${d.kind}" style="background:${esc(d.color)};color:${esc(d.fg)}">${esc(d.line)}</span>`;
+const badge = d => { // in a stop view, a line keeps the same colour as on the map
+  const c = S.view.type === 'stop' && S.view.colorOf?.get(d.line);
+  return `<span class="badge ${d.kind}" style="background:${esc(c || d.color)};color:${esc(c ? '#fff' : d.fg)}">${esc(d.line)}</span>`;
+};
 let rowData = [];
 function depRow({ d, next }, opts = {}) {
   const i = rowData.push({ t: 'dep', d }) - 1;
@@ -550,7 +614,7 @@ function renderStop(v) {
   }
   if (v.err) return h + errBanner(v.err);
   if (!v.deps) return h + '<p class="empty">Loading departures…</p>';
-  const rs = rows(v.deps, false);
+  const rs = rows(v.deps, false).map(r => v.colorOf?.has(r.d.line) ? { ...r, d: { ...r.d, color: v.colorOf.get(r.d.line), fg: '#fff' } } : r); // same colours as on the map
   return h + (rs.length ? `<ul class="deps">${rs.map(r => depRow(r, { noWalk: true })).join('')}</ul>` : '<p class="empty">No departures in the next three hours.</p>');
 }
 function renderPlace(v) {
@@ -615,9 +679,9 @@ function openStop(stop) {
   const far = dist(here(), stop) > 250;
   setView({ type: 'stop', stop, deps: null, cons: far ? null : [], far });
   if (sheetIdx === 0) setSheet(1);
-  if (far && S.me) fit([S.me, stop], 16); else map.panTo([stop.lat, stop.lon]);
+  map.panTo([stop.lat, stop.lon]);
   loadStop(stop);
-  if (far) API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; render(); showBest(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } });
+  if (far) API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; render(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } });
 }
 async function openPlace(p, cons) {
   setView({ type: 'place', place: p, cons: cons?.length ? cons : null });
@@ -642,6 +706,21 @@ async function walkPath(l) {
   if (w) l.line_ = w;
   return w;
 }
+// direction arrows along a line: first one shortly after the start, then every ~`every` metres
+function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = false } = {}) {
+  if (!ll || ll.length < 2) return;
+  let next = first, acc = 0, n = 0;
+  for (let k = 1; k < ll.length && n < max; k++) {
+    const a = { lat: ll[k - 1][0], lon: ll[k - 1][1] }, b = { lat: ll[k][0], lon: ll[k][1] }, d = dist(a, b);
+    while (d > 0 && acc + d >= next && n < max) {
+      const f = (next - acc) / d, lat = a.lat + (b.lat - a.lat) * f, lon = a.lon + (b.lon - a.lon) * f;
+      const ang = Math.atan2((b.lon - a.lon) * Math.cos(lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI;
+      L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="arw${faded ? ' faded' : ''}" style="--c:${esc(color)};transform:rotate(${ang.toFixed(0)}deg)"></div>`, iconSize: [16, 16], iconAnchor: [8, 8] }), interactive: false, zIndexOffset: 300 }).addTo(routeLayer);
+      next += every; n++;
+    }
+    acc += d;
+  }
+}
 function destPin(p) {
   return S.destMarker = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
     .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -38], className: 'lbl' });
@@ -654,6 +733,7 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       const ll = l.line_?.length ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
       L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
       L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
+      arrowsAlong(ll, l.color, { first: 80, every: 500 });
       pts.push(...ll);
       for (const [st, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
     } else if (l.from.lat && l.to.lat) {
@@ -672,7 +752,7 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
 }
 // place / stop view: always show the destination, and the best upcoming connection right on the map
 function showBest() {
-  const v = S.view; if (v.type !== 'place' && v.type !== 'stop') return;
+  const v = S.view; if (v.type !== 'place') return; // a stop shows its lines instead (drawStopLines)
   const dest = v.type === 'place' ? v.place : v.stop;
   const best = (v.cons || []).find(c => c.arr > Date.now());
   routeLayer.clearLayers();
@@ -704,6 +784,7 @@ function drawTrip(t, hereId) {
   const ll = t.geo.length ? t.geo : t.stops.map(s => [s.lat, s.lon]);
   L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
   L.polyline(ll, { color: t.color, weight: 6 }).addTo(routeLayer);
+  arrowsAlong(ll, t.color, { first: 150, every: 700, max: 20 });
   const now = Date.now();
   t.stops.forEach(s => {
     const isHere = s.id === hereId, tm = s.dep || s.arr, past = tm && tm < now;
@@ -900,7 +981,7 @@ document.addEventListener('click', e => {
   switch (b.dataset.act) {
     case 'back': {
       const f = S.view.from;
-      if (f && f.type === 'stop') { setView(f); if (f.far) showBest(); else map.panTo([f.stop.lat, f.stop.lon]); }
+      if (f && f.type === 'stop') { setView(f); if (f.lines) drawStopLines(f, true); }
       else if (f && f.type === 'conn') openConn(f.conn, f.from);
       else if (f && f.type === 'place') { setView(f); showBest(); }
       else if (f && f.type === 'near') goNear();
@@ -1057,6 +1138,7 @@ function drawActive(fitIt) {
     if (l.cameFrom?.length > 1) L.polyline(l.cameFrom, { color: l.color, weight: 4, opacity: .22, interactive: false }).addTo(routeLayer);
     L.polyline(l.comingTo, { color: l.color, weight: 5, opacity: .5, dashArray: '1 9', lineCap: 'round', interactive: false }).addTo(routeLayer);
     L.polyline(l.comingTo, { color: l.color, weight: 5, opacity: .3, interactive: false }).addTo(routeLayer);
+    arrowsAlong(l.comingTo, l.color, { first: 200, every: 900, max: 6, faded: true });
     extra.push(...l.comingTo);
   }
   const pts = drawConn({ legs: a.legs }, a.dest, true);

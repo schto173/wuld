@@ -228,3 +228,14 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .sw.dark{background:#2a312f}.sw.dark i{background:#121816}.sw.dark b{background:#1b2320}
 .sw.system{background:linear-gradient(135deg,#e8ece9 50%,#2a312f 50%)}.sw.system i{background:linear-gradient(135deg,#fff 50%,#121816 50%)}.sw.system b{background:linear-gradient(135deg,#fff 50%,#1b2320 50%)}
 .welcome p{font-size:15px}
+
+.veh.dim{background:#9aa5a1!important;color:#fff!important;opacity:.55;box-shadow:none}
+.zlo .veh.dim{opacity:.4}
+.linelbl{position:absolute;transform:translate(-50%,-130%);white-space:nowrap;color:#fff;font:700 11px/1 Inter,sans-serif;padding:4px 7px;border-radius:8px;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+
+/* direction arrows on lines */
+.arw{width:16px;height:16px;border-radius:50%;background:var(--c);border:2px solid #fff;box-shadow:0 1px 2px rgba(0,0,0,.35);position:relative}
+.arw::after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;border-top:2px solid #fff;border-left:2px solid #fff;transform:translate(-50%,-25%) rotate(45deg)}
+.arw.faded{opacity:.55}
+.zlo .arw{width:12px;height:12px}
+.zlo .arw::after{width:4px;height:4px}

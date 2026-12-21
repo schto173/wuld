@@ -329,6 +329,9 @@ async function loadStop(stop) {
 /* stop view: every line leaving here soon, colour-coded, with where its next vehicle is and where it goes */
 function etaTxt(l) { const m = minsTo(l.when); return m <= 0 ? 'now' : m + '′'; } // minutes until it's at the stop
 const LINE_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#0fa3b1', '#f032e6', '#9a6324', '#2f7d32', '#800000', '#1a237e', '#827717'];
+const LINE_WINDOW_M = 4000; // how far along a traced line to draw, each way from the stop
+function fwdWindow(geo, at, maxM) { let d = 0; for (let k = at + 1; k < geo.length; k++) { d += dist({ lat: geo[k - 1][0], lon: geo[k - 1][1] }, { lat: geo[k][0], lon: geo[k][1] }); if (d > maxM) return k; } return geo.length - 1; }
+function backWindow(geo, at, maxM) { let d = 0; for (let k = at - 1; k >= 0; k--) { d += dist({ lat: geo[k + 1][0], lon: geo[k + 1][1] }, { lat: geo[k][0], lon: geo[k][1] }); if (d > maxM) return k; } return 0; }
 async function loadStopLines(v, fitIt) {
   if (v.linesBusy || (v.linesAt && Date.now() - v.linesAt < 20000)) return;
   v.linesBusy = true;
@@ -349,8 +352,11 @@ async function loadStopLines(v, fitIt) {
       const si = t.stops.findIndex(s => s.id === v.stop.id || s.name === v.stop.name);
       const at = near(si >= 0 ? t.stops[si] : v.stop);
       const vi = t.pos ? near(t.pos, 0, d.when > Date.now() ? at : geo.length - 1) : null;
-      return { jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line), pos: t.pos, origin: t.stops[0]?.name, atStop: si,
-        passed: vi != null ? geo.slice(0, vi + 1) : geo.slice(0, at + 1), coming: vi != null && vi < at ? geo.slice(vi, at + 1) : [], going: geo.slice(Math.max(at, vi ?? 0)) };
+      // only trace a window around this stop — a train route can be 60 km long and would swamp the map
+      const fwd = fwdWindow(geo, at, LINE_WINDOW_M), back = backWindow(geo, at, LINE_WINDOW_M);
+      const vClamp = vi != null ? Math.max(vi, back) : null;
+      return { jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line), pos: t.pos, origin: t.stops[Math.max(0, back)]?.name || t.stops[0]?.name, atStop: si,
+        passed: vClamp != null ? geo.slice(back, vClamp + 1) : geo.slice(back, at + 1), coming: vClamp != null && vClamp < at ? geo.slice(vClamp, at + 1) : [], going: geo.slice(at, fwd + 1) };
     } catch { return null; }
   }));
   v.linesBusy = false;

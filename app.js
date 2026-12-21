@@ -310,30 +310,33 @@ function setVehicles(list) {
     if (!e) {
       const m = L.marker([v.pos.lat, v.pos.lon], { icon: vehIcon(v), pane: 'vehicles', zIndexOffset: v.sel ? 1000 : 0 }).on('click', () => openTrip({ jid: v.jid, line: v.line, color: v.color, fg: v.fg, kind: v.kind, direction: v.direction }));
       m.addTo(vehLayer);
-      vehicles.set(v.jid, e = { marker: m, from: v.pos, to: v.pos, t0: now, data: v });
+      vehicles.set(v.jid, e = { marker: m, from: v.pos, to: v.pos, t0: now, data: v }); ensureTick();
     } else {
       const cur = e.marker.getLatLng();
-      e.from = { lat: cur.lat, lon: cur.lng }; e.to = v.pos; e.t0 = now;
+      e.from = { lat: cur.lat, lon: cur.lng }; e.to = v.pos; e.t0 = now; e.done = false; ensureTick();
       if (e.data.sel !== v.sel || e.data.mine !== v.mine || e.data.dim !== v.dim || e.data.color !== v.color || e.data.line !== v.line || e.data.eta !== v.eta) e.marker.setIcon(vehIcon(v));
       e.data = v;
     }
   }
   for (const [jid, e] of vehicles) if (!seen.has(jid)) { vehLayer.removeLayer(e.marker); vehicles.delete(jid); }
 }
+let ticking = false;
 function tick() {
   const now = performance.now();
+  let active = false;
   for (const e of vehicles.values()) {
     const f = Math.min(1, (now - e.t0) / 9500);
     if (f >= 1 && e.done) continue;
-    e.done = f >= 1;
+    active = true; e.done = f >= 1;
     e.marker.setLatLng([e.from.lat + (e.to.lat - e.from.lat) * f, e.from.lon + (e.to.lon - e.from.lon) * f]);
   }
-  requestAnimationFrame(tick);
+  if (active || vehicles.size) requestAnimationFrame(tick); else ticking = false; // stop spinning rAF when nothing moves
 }
-requestAnimationFrame(tick);
+function ensureTick() { if (!ticking) { ticking = true; requestAnimationFrame(tick); } }
 let radarBusy = false;
 async function refreshVehicles() {
   if (document.hidden || radarBusy) return;
+  if (sheetIdx === 2 && S.view.type !== 'trip' && S.view.type !== 'active') { setVehicles([]); return; } // map hidden behind full sheet
   if (S.view.type === 'active') { // the vehicles of your trip: the one you're on and the ones still coming to pick you up
     const st = S.active && tripState(S.active);
     const legs = st && !st.done ? S.active.legs.slice(st.i).filter(x => x.type === 'JNY' && x.pos && x.arr > Date.now()).slice(0, 2) : [];
@@ -650,10 +653,14 @@ function errBanner(msg) {
 const back = '<button class="back" data-act="back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>';
 
 /* ---------- rendering ---------- */
+let lastScroll = 0, lastViewKey = '';
 function render() {
   rowData = [];
-  const v = S.view;
-  $('#sheetBody').innerHTML = v.type === 'near' ? renderNear() : v.type === 'stop' ? renderStop(v) : v.type === 'trip' ? renderTrip(v) : v.type === 'place' ? renderPlace(v) : v.type === 'conn' ? renderConn(v) : v.type === 'active' ? renderActive() : '';
+  const v = S.view, body = $('#sheetBody'), top = body.scrollTop;
+  const key = v.type + ':' + (v.stop?.id || v.place?.lat || v.jid || v.conn?.firstJid || '');
+  body.innerHTML = v.type === 'near' ? renderNear() : v.type === 'stop' ? renderStop(v) : v.type === 'trip' ? renderTrip(v) : v.type === 'place' ? renderPlace(v) : v.type === 'conn' ? renderConn(v) : v.type === 'active' ? renderActive() : '';
+  body.scrollTop = key === lastViewKey ? top : 0; // keep the reader's place on a refresh; start at top on a new view
+  lastViewKey = key;
   renderChips(); renderActiveCard();
 }
 function renderNear() {
@@ -1237,14 +1244,15 @@ function setSheet(i) { sheetIdx = i; document.documentElement.style.setProperty(
 }
 
 /* ---------- refresh loops ---------- */
-setInterval(() => { if (!document.hidden && $('#dialog').hidden) render(); }, 15000);
-setInterval(refreshVehicles, 10000);
-setInterval(() => { if (!document.hidden && S.view.type === 'trip') loadTrip(false); }, 10000);
+$('#sheetBody').addEventListener('scroll', () => { lastScroll = Date.now(); }, { passive: true });
+setInterval(() => { if (!document.hidden && $('#dialog').hidden && Date.now() - lastScroll > 4000) render(); }, 18000);
+setInterval(refreshVehicles, 13000);
+setInterval(() => { if (!document.hidden && S.view.type === 'trip') loadTrip(false); }, 13000);
 setInterval(() => {
   if (document.hidden) return;
   if (S.view.type === 'near') loadNear();
   else if (S.view.type === 'stop') loadStop(S.view.stop);
-}, 30000);
+}, 45000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (Date.now() - S.depsAt > 30000) loadNear(); refreshVehicles(); } });
 
 /* ---------- active trip: the connection you're taking, pinned on top and tracked live ---------- */
@@ -1363,7 +1371,7 @@ async function trackActive() { // refresh live times + vehicle position of the l
   render(); refreshVehicles();
   if (S.view.type === 'active') drawActive(false);
 }
-setInterval(trackActive, 20000);
+setInterval(trackActive, 25000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) trackActive(); });
 function renderActiveCard() {
   const el = $('#activeCard'), a = S.active;

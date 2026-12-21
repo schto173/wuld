@@ -848,6 +848,31 @@ setInterval(() => {
 }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (Date.now() - S.depsAt > 30000) loadNear(); refreshVehicles(); } });
 
+/* ---------- self-update: an installed app often resumes for days without restarting ---------- */
+const VER_FILES = ['index.html', 'app.js', 'app.css'];
+async function fingerprint() {
+  const parts = await Promise.all(VER_FILES.map(f => fetch(f, { method: 'HEAD', cache: 'no-store' })
+    .then(r => r.ok ? (r.headers.get('etag') || r.headers.get('last-modified') || '') : '').catch(() => '')));
+  return parts.every(Boolean) ? parts.join('|') : null; // null = offline / unknown, never reload on that
+}
+let bootPrint = null, lastCheck = 0;
+fingerprint().then(f => { bootPrint = f; lastCheck = Date.now(); });
+async function checkUpdate() {
+  if (Date.now() - lastCheck < 60000 || !navigator.onLine) return;
+  lastCheck = Date.now();
+  const f = await fingerprint();
+  if (!bootPrint) { bootPrint = f; return; }
+  if (f && f !== bootPrint) {
+    if (!$('#dialog').hidden) return; // don't wipe a half-filled form; try again later
+    try { sessionStorage.setItem('wuld.updated', '1'); } catch {}
+    location.reload();
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+addEventListener('focus', checkUpdate);
+setInterval(checkUpdate, 30 * 60000);
+try { if (sessionStorage.getItem('wuld.updated')) { sessionStorage.removeItem('wuld.updated'); setTimeout(() => toast('Wuld was updated'), 800); } } catch {}
+
 /* ---------- start ---------- */
 drawPlaces(); render(); startGeo();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

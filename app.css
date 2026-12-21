@@ -286,3 +286,7 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .favbtn.on{color:#f5a623}
 .rsec{list-style:none;padding:8px 12px 4px;font-size:12px;font-weight:700;color:var(--mute);text-transform:uppercase;letter-spacing:.03em}
 #results .rt{display:block;font-weight:600}
+
+/* save-route button (clear, discoverable) */
+.savert{display:flex;align-items:center;gap:6px;width:100%;margin:0 0 10px;padding:11px 14px;border:1px solid var(--line);border-radius:14px;background:var(--bg2);font-size:14px;font-weight:600;color:var(--accent)}
+.savert.on{background:color-mix(in srgb,#f5a623 16%,var(--bg2));border-color:#f5a623;color:light-dark(#9a6a00,#ffcf6b)}

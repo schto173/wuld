@@ -295,13 +295,26 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
   for (const l of c.legs) {
     if (l.type === 'JNY') {
       let ll = l.line_?.length ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
-      if (l.kind !== 'bus' && ll.length > 2) ll = despur(ll, [l.from, l.to]);
-      L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
-      L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
-      arrowsAlong(ll, l.color, { first: 80, every: 500 });
+      if (l.kind !== 'bus' && ll.length > 2) ll = despur(ll, [l.from, ...(l.stops || []), l.to]);
+      const casing = L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
+      const line = L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
+      if (l.stops?.length) stopArrows(ll, l.stops, l.color, { skip: [l.from, l.to] });
+      else arrowsAlong(ll, l.color, { first: 80, every: 500 });
       pts.push(...ll);
-      if (l.platform) boardPill(l);
-      for (const [st, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: l.platform && st === l.from ? 'left' : 'top', offset: l.platform && st === l.from ? [-8, 0] : [0, -6], permanent: true }).addTo(routeLayer);
+      const ends = [[l.from, l.dep, l.platform], [l.to, l.arr, l.arrPlatform]].map(([st, t, pl]) => {
+        const m = L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 })
+          .bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: pl ? 'left' : 'top', offset: pl ? [-8, 0] : [0, -6], permanent: true }).addTo(routeLayer);
+        const pill = pl ? L.marker([st.lat, st.lon], { icon: L.divIcon({ className: '', html: `<div class="platlbl on board" style="background:${esc(l.color)}">${esc(pl)}</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: 750 }).addTo(routeLayer) : null;
+        return { st, pl, m, pill };
+      });
+      // trains: start and end on the actual platform sector, once OSM says where it is
+      if (l.kind !== 'bus') Promise.all(ends.map(e => e.pl && e.st.id ? railPlatforms(e.st).then(p => platPoint(p, e.pl)) : null)).then(([a, z]) => {
+        if (!routeLayer.hasLayer(line) || (!a && !z)) return;
+        let g = ll;
+        if (a) { g = anchorAt(g, a); ends[0].m.setLatLng([a.lat, a.lon]); ends[0].pill.setLatLng([a.lat, a.lon]); }
+        if (z) { g = anchorAt(g, z); ends[1].m.setLatLng([z.lat, z.lon]); ends[1].pill.setLatLng([z.lat, z.lon]); }
+        casing.setLatLngs(g); line.setLatLngs(g);
+      });
     } else if (l.from.lat && l.to.lat) {
       const ll = l.line_?.length > 1 ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
       const casing = L.polyline(ll, { color: '#fff', weight: 8, opacity: .85, interactive: false }).addTo(routeLayer);
@@ -315,11 +328,6 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
   }
   if (dest) { destPin(dest).addTo(routeLayer); pts.push([dest.lat, dest.lon]); }
   return pts;
-}
-// where you get on: the platform/quai number, on the train's actual track where OSM knows it
-function boardPill(l) {
-  const m = L.marker([l.from.lat, l.from.lon], { icon: L.divIcon({ className: '', html: `<div class="platlbl on board" style="background:${esc(l.color)}">${esc(l.platform)}</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: 750 }).addTo(routeLayer);
-  if (l.kind !== 'bus' && l.from.id) railPlatforms(l.from).then(p => { const t = p[platNo(l.platform)]; if (t && routeLayer.hasLayer(m)) m.setLatLng([t.lat, t.lon]); });
 }
 // place / stop view: always show the destination, and the best upcoming connection right on the map
 function showBest() {
@@ -359,13 +367,12 @@ function drawTrip(t, hereId) {
   const ll = t.geo.length ? t.geo : t.stops.map(s => [s.lat, s.lon]);
   L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
   L.polyline(ll, { color: t.color, weight: 6 }).addTo(routeLayer);
-  arrowsAlong(ll, t.color, { first: 150, every: 700, max: 20 });
-  const now = Date.now();
-  t.stops.forEach(s => {
-    const isHere = s.id === hereId, tm = s.dep || s.arr, past = tm && tm < now;
-    const m = L.circleMarker([s.lat, s.lon], { radius: isHere ? 8 : 4.5, color: isHere ? '#fff' : t.color, weight: isHere ? 3 : 2, fillColor: isHere ? t.color : '#fff', fillOpacity: 1, opacity: past ? .5 : 1 }).addTo(routeLayer);
-    m.bindTooltip(`${esc(s.name)}${tm ? ' · ' + hhmm(tm) : ''}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: isHere });
-  });
+  const now = Date.now(), here = t.stops.find(s => s.id === hereId);
+  const isPast = s => (s.dep || s.arr) && (s.dep || s.arr) < now;
+  stopArrows(ll, t.stops.filter(isPast), t.color, { faded: true, skip: [here] });
+  stopArrows(ll, t.stops.filter(s => !isPast(s)), t.color, { skip: [here] });
+  if (here) L.circleMarker([here.lat, here.lon], { radius: 8, color: '#fff', weight: 3, fillColor: t.color, fillOpacity: 1 })
+    .bindTooltip(`${esc(here.name)}${here.dep || here.arr ? ' · ' + hhmm(here.dep || here.arr) : ''}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
   // frame: vehicle + upcoming part of the route
   const pts = t.stops.filter(s => !(s.dep || s.arr) || (s.dep || s.arr) > now - 120000).map(s => [s.lat, s.lon]);
   if (t.pos) pts.push([t.pos.lat, t.pos.lon]);

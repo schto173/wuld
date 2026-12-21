@@ -118,8 +118,8 @@ function stopScore(s) {
   return sc;
 }
 const stopSize = sc => sc < 2 ? 20 : sc < 5 ? 24 : sc < 10 ? 28 : sc < 18 ? 32 : 38;
-function stopIcon(s, sel) {
-  const modes = stopModes(s), size = stopSize(stopScore(s)) + (sel ? 6 : 0);
+function stopIcon(s, sel, quiet) {
+  const modes = stopModes(s), size = quiet && !sel ? Math.max(12, Math.round(stopSize(stopScore(s)) * .62)) : stopSize(stopScore(s)) + (sel ? 6 : 0);
   const parts = modes.map(m => `<span style="background:${MODES[m].c}"><svg viewBox="0 0 24 24">${MODES[m].i}</svg></span>`).join('');
   const w = size + (modes.length - 1) * size * .72;
   return L.divIcon({ className: '', html: `<div class="st${sel ? ' sel' : ''}" style="--s:${size}px">${parts}</div>`, iconSize: [w, size], iconAnchor: [w / 2, size / 2] });
@@ -127,15 +127,15 @@ function stopIcon(s, sel) {
 function drawStops() {
   stopLayer.clearLayers();
   const z = map.getZoom();
-  if (S.view.type === 'trip' || S.view.type === 'conn' || S.view.type === 'place' || S.view.type === 'active' || z < 13) return;
-  const routeOnly = S.view.type === 'stop'; // the stop's lines are drawn: only show the chosen stop
+  if (z < 13) return;
+  const quiet = S.view.type !== 'near'; // a line or route is drawn: other stops stay, a bit quieter
   const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
-  const minScore = z >= 15 ? 0 : z === 14 ? 6 : 10; // zoomed out: only the busy ones
-  const list = [...S.stopCache.values()].filter(s => s.id === sel || (!routeOnly && b.contains([s.lat, s.lon]) && stopScore(s) >= minScore))
+  const minScore = (z >= 15 ? 0 : z === 14 ? 6 : 10) + (quiet && z < 16 ? 6 : 0); // zoomed out: only the busy ones
+  const list = [...S.stopCache.values()].filter(s => s.id === sel || (b.contains([s.lat, s.lon]) && stopScore(s) >= minScore))
     .sort((a, b) => stopScore(a) - stopScore(b)); // busy stops drawn on top
   for (const s of list) {
     const sc = stopScore(s), isSel = s.id === sel;
-    const m = L.marker([s.lat, s.lon], { icon: stopIcon(s, isSel), zIndexOffset: isSel ? 600 : Math.round(sc * 10), title: s.name }).on('click', () => openStop(s)).addTo(stopLayer);
+    const m = L.marker([s.lat, s.lon], { icon: stopIcon(s, isSel, quiet), zIndexOffset: isSel ? 600 : Math.round(sc * 10), title: s.name, opacity: quiet && !isSel ? .6 : 1 }).on('click', () => openStop(s)).addTo(stopLayer);
     if (isSel || (z >= 16 && sc >= 10) || z >= 18) m.bindTooltip(esc(s.name.replace(/^Luxembourg,\s*/, '')), { permanent: true, direction: 'bottom', offset: [0, stopSize(sc) / 2], className: 'stlbl' });
   }
 }
@@ -218,7 +218,7 @@ map.on('moveend', () => {
   clearTimeout(moveT);
   moveT = setTimeout(async () => {
     drawStops(); refreshVehicles();
-    if (map.getZoom() < 13 || !polite() || S.view.type === 'trip' || S.view.type === 'conn') return;
+    if (map.getZoom() < 13 || !polite()) return;
     const c = map.getCenter(), ne = map.getBounds().getNorthEast();
     const r = Math.min(4000, Math.round(dist({ lat: c.lat, lon: c.lng }, { lat: ne.lat, lon: ne.lng })));
     try { await API.nearby({ lat: c.lat, lon: c.lng }, r, map.getZoom() >= 15 ? 80 : 200); drawStops(); } catch {}

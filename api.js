@@ -117,7 +117,7 @@ const API = {
   async route(from, to, n = 4, opt = {}) {
     const when = opt.when || new Date(), frwd = !opt.arrive;
     const loc = p => p.lid ? { type: 'S', lid: p.lid } : { type: 'C', crd: toCrd(p), name: p.name || 'Location' };
-    const r = await hci('TripSearch', { getPasslist: false, maxChg: -1, minChgTime: 0, depLocL: [loc(from)], arrLocL: [loc(to)], getPolyline: true, outDate: ymd(when), outTime: hms(when), numF: n, outFrwd: frwd, getPT: true, getIV: false, ushrp: true });
+    const r = await hci('TripSearch', { getPasslist: true, maxChg: -1, minChgTime: 0, depLocL: [loc(from)], arrLocL: [loc(to)], getPolyline: true, outDate: ymd(when), outTime: hms(when), numF: n, outFrwd: frwd, getPT: true, getIV: false, ushrp: true });
     const c = r.common;
     return (r.outConL || []).map(con => {
       const legs = (con.secL || []).map(s => {
@@ -128,6 +128,8 @@ const API = {
         if (s.type === 'JNY' && s.jny) {
           Object.assign(leg, product(c, s.jny.prodX ?? s.jny.prodL?.[0]?.prodX), { jid: s.jny.jid, direction: String(s.jny.dirTxt || '').trim(), platform: s.dep.dPltfR?.txt || s.dep.dPltfS?.txt || '' });
           leg.line_ = (s.jny.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX));
+          leg.arrPlatform = s.arr.aPltfR?.txt || s.arr.aPltfS?.txt || '';
+          leg.stops = (s.jny.stopL || []).map(x => ({ ...parseLoc(c.locL[x.locX] || {}), arr: hTime(con.date, x.aTimeR || x.aTimeS), dep: hTime(con.date, x.dTimeR || x.dTimeS) })).filter(x => x.lat);
         } else {
           leg.walk = s.gis?.dist || (leg.from.lat ? Math.round(dist(leg.from, leg.to)) : 0);
           if (s.gis?.polyG?.polyXL?.length) leg.line_ = s.gis.polyG.polyXL.flatMap(i => decodePoly(c.polyL[i].crdEncYX));

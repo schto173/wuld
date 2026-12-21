@@ -126,12 +126,13 @@ async function prepLine(v, d) {
     jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line),
     pos: t.pos, origin: t.stops[0]?.name || '', stopPt: si >= 0 ? t.stops[si] : v.stop, platform: d.platform || '',
   };
-  const track = d.kind !== 'bus' && v.plat?.[platNo(d.platform)];
+  const track = d.kind !== 'bus' && platPoint(v.plat, d.platform);
   if (track) l.stopPt = track;
   // rail: the operator's track shape. Buses: the street-following shape if we already have it, otherwise
   // the operator's shape with its stop spikes removed now, upgraded once OSM answers (see upgrade()).
   const winStops = t.stops.filter((st, k) => stopIx[k] >= back && stopIx[k] <= fwd);
-  if (d.kind !== 'bus') { setPath(l, despur(geo.slice(back, fwd + 1), winStops)); return l; }
+  l.winStops = winStops;
+  if (d.kind !== 'bus') { setPath(l, anchorAt(despur(geo.slice(back, fwd + 1), winStops), track)); return l; }
   const wIx = [...new Set([back, ...stopIx.filter(g => g > back && g < fwd), fwd])].sort((a, b) => a - b);
   const wps = wIx.map(g => { const s = t.stops[stopIx.indexOf(g)]; return s ? { lat: s.lat, lon: s.lon } : PT(geo[g]); });
   const legsM = wIx.slice(1).map((g, i) => cum[g] - cum[wIx[i]]);
@@ -167,7 +168,7 @@ async function upgrade(v, l) {
 const platNo = txt => (String(txt || '').match(/^\s*(\d+)/) || [])[1] || '';
 const platCache = new Map();
 function railPlatforms(stop) {
-  const key = 'plat.' + stop.id;
+  const key = 'plat2.' + stop.id;
   if (!platCache.has(key)) platCache.set(key, (async () => {
     const kept = load(key, null);
     if (kept && Date.now() - kept.at < 30 * 864e5) return kept.p;
@@ -175,18 +176,63 @@ function railPlatforms(stop) {
       `way[railway=platform_edge][ref](around:500,${stop.lat},${stop.lon}););out geom tags;`;
     try {
       const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q) });
-      const j = await r.json(), acc = {};
-      const add = (n, la, lo, w) => { const a = acc[n] || (acc[n] = { la: 0, lo: 0, w: 0 }); a.la += la * w; a.lo += lo * w; a.w += w; };
+      const j = await r.json(), nodes = {}, edges = {};
       for (const e of j.elements || []) {
-        if (e.type === 'node') { const n = platNo(e.tags.local_ref); if (n) add(n, e.lat, e.lon, 10); }  // on the track itself: trust most
-        else if (e.geometry?.length) { const n = platNo(e.tags.ref); if (n) { const g = e.geometry, m = g[Math.floor(g.length / 2)]; add(n, m.lat, m.lon, 1); } }
+        if (e.type === 'node') { const n = platNo(e.tags.local_ref); if (n) (nodes[n] = nodes[n] || []).push([e.lat, e.lon]); } // stop positions on the track
+        else if (e.geometry?.length > 1) { const n = platNo(e.tags.ref); const g = e.geometry.map(q => [q.lat, q.lon]);
+          if (n && (!edges[n] || cumOf(g).at(-1) > cumOf(edges[n]).at(-1))) edges[n] = g; }                              // the platform's edge along the track
       }
-      const p = {}; for (const n in acc) p[n] = { lat: acc[n].la / acc[n].w, lon: acc[n].lo / acc[n].w };
+      const p = {};
+      for (const n of new Set([...Object.keys(nodes), ...Object.keys(edges)])) {
+        let edge = edges[n] || (nodes[n]?.length > 1 ? nodes[n].slice().sort((a, b) => a[0] - b[0]) : null);
+        if (edge && edge[0][0] > edge.at(-1)[0]) edge = edge.slice().reverse(); // sector A is the south end
+        const pts = nodes[n] || edge, mid = pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]);
+        if (dist({ lat: mid[0], lon: mid[1] }, stop) < 700) p[n] = { lat: mid[0], lon: mid[1], edge }; // only this station's tracks
+      }
       save(key, { at: Date.now(), p });
       return p;
     } catch { return {}; }
   })());
   return platCache.get(key);
+}
+
+// "3AD", "4 E-H", "12": track 3/4/12; letters name the sectors. A platform takes at most two trains,
+// one per half (it can't drive over the other), and sector A is the south end.
+function platPoint(plat, txt) {
+  const n = platNo(txt), t = plat?.[n];
+  if (!t) return null;
+  const L_ = String(txt).slice(String(txt).indexOf(n) + n.length).toUpperCase().replace(/[^A-Z]/g, '');
+  if (!L_ || !t.edge) return { lat: t.lat, lon: t.lon };
+  const lo = L_[0], hi = L_.at(-1);
+  const f = lo <= 'B' && hi >= 'F' ? .5 : lo <= 'C' ? .27 : .73;
+  const cum = cumOf(t.edge), target = cum.at(-1) * f, k = Math.max(1, ixAt(cum, target)), a = t.edge[k - 1], b = t.edge[k];
+  const q = (target - cum[k - 1]) / ((cum[k] - cum[k - 1]) || 1);
+  return { lat: a[0] + (b[0] - a[0]) * q, lon: a[1] + (b[1] - a[1]) * q };
+}
+// make a rail line start, pass or end exactly at its platform, merging into the track ~120 m away
+function anchorAt(ll, pt, span = 120) {
+  if (!pt || ll.length < 2) return ll;
+  const cum = cumOf(ll), k = nearIx(ll, pt);
+  let a = k, b = k;
+  while (a > 0 && cum[k] - cum[a] < span) a--;
+  while (b < ll.length - 1 && cum[b] - cum[k] < span) b++;
+  const head = cum[k] < span * 1.5 ? [] : ll.slice(0, a + 1), tail = cum.at(-1) - cum[k] < span * 1.5 ? [] : ll.slice(b);
+  return [...head, [pt.lat, pt.lon], ...tail];
+}
+// an arrow on the line at every stop, pointing the way it runs; tap it to open that stop
+function stopArrows(ll, stops, color, { faded = false, skip = [] } = {}) {
+  if (!ll || ll.length < 2) return;
+  for (const s of stops || []) {
+    if (!s?.lat || skip.some(x => x && (x.id === s.id || dist(x, s) < 30))) continue;
+    const k = nearIx(ll, s);
+    if (dist(PT(ll[k]), s) > 80) continue;
+    const a = ll[Math.max(0, k - 2)], b = ll[Math.min(ll.length - 1, k + 2)];
+    const ang = Math.atan2((b[1] - a[1]) * Math.cos(b[0] * Math.PI / 180), b[0] - a[0]) * 180 / Math.PI;
+    if (s.id) S.stopCache.set(s.id, { ...S.stopCache.get(s.id), ...s });
+    L.marker(ll[k], { icon: L.divIcon({ className: '', html: `<div class="arw stp${faded ? ' faded' : ''}" style="--c:${esc(color)};transform:rotate(${ang.toFixed(0)}deg)"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 320, title: s.name })
+      .bindTooltip(esc(short(s.name)) + (s.dep || s.arr ? ' · ' + hhmm(s.dep || s.arr) : ''), { className: 'lbl', direction: 'top', offset: [0, -8] })
+      .on('click', () => openStop(s)).addTo(routeLayer);
+  }
 }
 
 const shownLines = v => (v.lines || []).filter(l => v.show?.has(lineKey(l)));
@@ -251,21 +297,21 @@ function drawStopLines(v) {
   // bottom → top: where it has been (faded), the stretch still to cover to you, where it goes from here
   for (const p of parts) {
     const hist = p.iVeh != null ? p.ll.slice(0, p.iVeh + 1) : null;
-    if (hist?.length > 1) L.polyline(hist, { color: p.l.color, weight: 4, opacity: .3, interactive: false }).addTo(routeLayer);
+    if (hist?.length > 1) { L.polyline(hist, { color: p.l.color, weight: 4, opacity: .3, interactive: false }).addTo(routeLayer); stopArrows(hist, p.l.winStops, p.l.color, { faded: true, skip: [v.stop] }); }
   }
   for (const p of parts) {
     const appr = p.ll.slice(p.iVeh ?? 0, p.iStop + 1);
     if (appr.length < 2) continue;
     L.polyline(appr, { color: '#fff', weight: 7, opacity: .7, interactive: false }).addTo(routeLayer);
     L.polyline(appr, { color: p.l.color, weight: 4, opacity: p.iVeh != null ? .95 : .65, interactive: false }).addTo(routeLayer);
-    arrowsAlong(appr, p.l.color, { first: 150, every: 500, max: 4, faded: p.iVeh == null });
+    stopArrows(appr, p.l.winStops, p.l.color, { faded: p.iVeh == null, skip: [v.stop, p.l.stopPt] });
   }
   for (const p of parts) {
     const on = p.ll.slice(p.iStop);
     if (on.length < 2) continue;
     L.polyline(on, { color: '#fff', weight: 9, opacity: .9, interactive: false }).addTo(routeLayer);
     L.polyline(on, { color: p.l.color, weight: 5.5, interactive: false }).addTo(routeLayer);
-    arrowsAlong(on, p.l.color, { first: 70, every: 550, max: 5 });
+    stopArrows(on, p.l.winStops, p.l.color, { skip: [v.stop, p.l.stopPt] });
     lbl(on[on.length - 1], `<div class="linelbl" style="background:${esc(p.l.color)}">${esc(p.l.line)} → ${esc(short(p.l.direction))}</div>`);
   }
   drawPlatforms(v, picked);
@@ -277,9 +323,10 @@ function drawStopLines(v) {
 function drawPlatforms(v, picked) {
   const spots = new Map(); // number → {at, colors}
   const put = (n, at, color) => { if (!n || !at) return; const x = spots.get(n) || spots.set(n, { at, colors: [] }).get(n); if (color && !x.colors.includes(color)) x.colors.push(color); };
-  for (const n in v.plat || {}) put(n, v.plat[n]);
-  for (const l of v.lines || []) if (l.kind === 'bus' && l.platform) put(platNo(l.platform) || l.platform, l.stopPt);
-  for (const l of picked) put(platNo(l.platform) || l.platform, l.kind === 'bus' ? l.stopPt : v.plat?.[platNo(l.platform)], l.color);
+  for (const l of picked) put(l.kind === 'bus' ? platNo(l.platform) || l.platform : l.platform, l.kind === 'bus' ? l.stopPt : platPoint(v.plat, l.platform), l.color);
+  const used = new Set([...spots.keys()].map(platNo));
+  for (const n in v.plat || {}) if (!used.has(n)) put(n, v.plat[n]);
+  for (const l of v.lines || []) if (l.kind === 'bus' && l.platform && !used.has(platNo(l.platform))) put(platNo(l.platform) || l.platform, l.stopPt);
   if (spots.size < 2) return; // a plain stop: nothing to tell apart
   for (const [n, x] of spots) {
     const c = x.colors, bg = !c.length ? '' : c.length === 1 ? c[0] : `linear-gradient(90deg,${c.map((k, i) => `${k} ${i * 100 / c.length}% ${(i + 1) * 100 / c.length}%`).join(',')})`;

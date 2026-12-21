@@ -255,10 +255,11 @@ function stopIcon(s, sel) {
 function drawStops() {
   stopLayer.clearLayers();
   const z = map.getZoom();
-  if (S.view.type === 'trip' || S.view.type === 'conn' || z < 13) return;
+  if (S.view.type === 'trip' || S.view.type === 'conn' || S.view.type === 'place' || z < 13) return;
+  const routeOnly = S.view.type === 'stop' && S.view.far; // a route is drawn: only show the chosen stop
   const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
   const minScore = z >= 15 ? 0 : z === 14 ? 6 : 10; // zoomed out: only the busy ones
-  const list = [...S.stopCache.values()].filter(s => b.contains([s.lat, s.lon]) && (s.id === sel || stopScore(s) >= minScore))
+  const list = [...S.stopCache.values()].filter(s => s.id === sel || (!routeOnly && b.contains([s.lat, s.lon]) && stopScore(s) >= minScore))
     .sort((a, b) => stopScore(a) - stopScore(b)); // busy stops drawn on top
   for (const s of list) {
     const sc = stopScore(s), isSel = s.id === sel;
@@ -449,11 +450,12 @@ function depRow({ d, next }, opts = {}) {
 }
 function connRow(c) {
   const i = rowData.push({ t: 'conn', c }) - 1;
+  const shown = S.view.shown === c;
   const leave = c.legs[0].type === 'JNY' ? c.legs[0].dep : c.dep;
   const m = minsTo(leave);
   const chips = c.legs.map(l => l.type === 'JNY' ? badge(l) : l.walk > 30 ? `<span class="walk">${walkMin(l.walk)}′</span>` : '').filter(Boolean).join('<span class="arr">›</span>');
   const pt = c.firstPT;
-  return `<li><button class="dep conn" data-row="${i}">
+  return `<li><button class="dep conn${shown ? ' shown' : ''}" data-row="${i}">
     <span><div class="chips">${chips}</div>
     <div class="sub">${hhmm(c.dep)} → ${hhmm(c.arr)} · ${Math.round((c.arr - c.dep) / 60000)} min${c.chg ? ' · ' + c.chg + ' change' + (c.chg > 1 ? 's' : '') : ' · direct'}</div>
     ${pt ? `<div class="sub">${esc(pt.line)} from ${esc(pt.from.name)} ${hhmm(pt.dep)}${pt.delay > 0 ? ` <span class="lateTxt">+${pt.delay}</span>` : ''}</div>` : ''}</span>
@@ -577,16 +579,20 @@ function openStop(stop) {
   if (sheetIdx === 0) setSheet(1);
   if (far && S.me) fit([S.me, stop], 16); else map.panTo([stop.lat, stop.lon]);
   loadStop(stop);
-  if (far) API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; render(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } });
+  if (far) API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; render(); showBest(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } });
 }
 async function openPlace(p, cons) {
   setView({ type: 'place', place: p, cons: cons?.length ? cons : null });
-  fit(S.me ? [S.me, p] : [p], 15);
-  try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { S.view.cons = cons; render(); } }
+  showBest();
+  try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { const firstTime = !S.view.shown; S.view.cons = cons; render(); if (firstTime || !cons.includes(S.view.shown)) showBest(); } }
   catch (e) { if (S.view.place === p) { S.view.err = e.code === 'H890' ? 'No connection found.' : e.message; render(); } }
 }
-function openConn(c, from) {
-  setView({ type: 'conn', conn: c, from });
+function destPin(p) {
+  return L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
+    .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -38], className: 'lbl' });
+}
+function drawConn(c, dest) { // draws a connection (+ destination pin) and returns the points to frame
+  routeLayer.clearLayers();
   const pts = [];
   for (const l of c.legs) {
     if (l.type === 'JNY') {
@@ -594,13 +600,27 @@ function openConn(c, from) {
       L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
       L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
       pts.push(...ll);
-      for (const [s, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([s.lat, s.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(s.name)} · ${hhmm(t)}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
+      for (const [st, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([st.lat, st.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(l.line)} · ${esc(st.name.replace(/^Luxembourg,\s*/, ''))} · ${hhmm(t)}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
     } else if (l.from.lat && l.to.lat) {
       L.polyline([[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], { color: '#5b6a65', weight: 4, dashArray: '2 8' }).addTo(routeLayer);
       pts.push([l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
     }
   }
-  fit(pts, 16);
+  if (dest) { destPin(dest).addTo(routeLayer); pts.push([dest.lat, dest.lon]); }
+  return pts;
+}
+// place / stop view: always show the destination, and the best upcoming connection right on the map
+function showBest() {
+  const v = S.view; if (v.type !== 'place' && v.type !== 'stop') return;
+  const dest = v.type === 'place' ? v.place : v.stop;
+  const best = (v.cons || []).find(c => c.arr > Date.now());
+  routeLayer.clearLayers();
+  if (best) { const changed = v.shown !== best; v.shown = best; if (changed) render(); fit(drawConn(best, v.type === 'place' ? dest : null).concat(S.me ? [[S.me.lat, S.me.lon]] : []), 16); }
+  else if (v.type === 'place') { destPin(dest).addTo(routeLayer); fit(S.me ? [S.me, dest] : [dest], 15); }
+}
+function openConn(c, from) {
+  setView({ type: 'conn', conn: c, from });
+  fit(drawConn(c, from?.type === 'place' ? from.place : null), 16);
 }
 async function openTrip(dep, from) {
   const jid = dep.jid;
@@ -796,9 +816,9 @@ document.addEventListener('click', e => {
   switch (b.dataset.act) {
     case 'back': {
       const f = S.view.from;
-      if (f && f.type === 'stop') { setView(f); map.panTo([f.stop.lat, f.stop.lon]); }
+      if (f && f.type === 'stop') { setView(f); if (f.far) showBest(); else map.panTo([f.stop.lat, f.stop.lon]); }
       else if (f && f.type === 'conn') openConn(f.conn, f.from);
-      else if (f && f.type === 'place') { setView(f); fit(S.me ? [S.me, f.place] : [f.place], 15); }
+      else if (f && f.type === 'place') { setView(f); showBest(); }
       else if (f && f.type === 'near') goNear();
       else goNear();
       break;

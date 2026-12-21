@@ -186,3 +186,9 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .quick button:hover{background:var(--lime);color:var(--green)}
 .walkopt{cursor:default}
 .walk.big{min-width:46px;height:34px;display:grid;place-items:center;font-size:15px;border-radius:9px}
+
+/* destination pin + connection drawn on the map */
+.destm{width:30px;height:40px;position:relative;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))}
+.destm::before{content:"";position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#ff6f59;border:3px solid #fff;box-sizing:border-box}
+.destm span{position:absolute;left:10px;top:9px;width:10px;height:10px;border-radius:50%;background:#fff}
+.conn.shown{background:color-mix(in srgb,var(--lime) 55%,transparent);border-radius:12px;padding-inline:8px}

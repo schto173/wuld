@@ -73,7 +73,7 @@ function product(common, prodX) {
   let h = 0; for (const c of line) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return { line, kind, color: rgb(ico.bg) || (kind === 'train' ? '#b5121b' : PALETTE[h % PALETTE.length]), fg: rgb(ico.fg) || '#fff', name: String(p.name || '').trim() };
 }
-function parseLoc(l) { return { id: String(l.extId || l.lid), lid: l.lid, name: String(l.name || '').trim(), ...crd(l.crd), dist: l.dist, isStop: l.type === 'S' }; }
+function parseLoc(l) { return { id: String(l.extId || l.lid), lid: l.lid, name: String(l.name || '').trim(), ...crd(l.crd), dist: l.dist, isStop: l.type === 'S', pCls: l.pCls || 0, lines: (l.pRefL || []).length }; }
 
 const API = {
   async nearby(p, maxDist = 800, maxLoc = 10) {
@@ -224,13 +224,46 @@ function drawPlaces() {
   placeLayer.clearLayers();
   for (const p of S.places) L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: `<div class="placem"><span>${esc(p.sym)}</span></div>`, iconSize: [34, 34], iconAnchor: [4, 34] }), zIndexOffset: 500 }).on('click', () => openPlace(p)).addTo(placeLayer);
 }
+/* stops: icon per transport type, size by how busy the stop is */
+const MODES = {
+  train: { c: '#b5121b', i: '<rect x="6" y="3" width="12" height="13" rx="4"/><path d="M6 10h12M9 20l2-4M15 20l-2-4"/><circle cx="9" cy="13" r=".6"/><circle cx="15" cy="13" r=".6"/>' },
+  tram:  { c: '#c55302', i: '<rect x="6" y="7" width="12" height="11" rx="3"/><path d="M9 3h6M12 3v4M6 12h12M9 21l1.5-3M15 21l-1.5-3"/>' },
+  bus:   { c: '#0a7d5e', i: '<rect x="5" y="3" width="14" height="15" rx="3"/><path d="M5 11h14M8 21v-3M16 21v-3"/><circle cx="8.5" cy="14.5" r=".6"/><circle cx="15.5" cy="14.5" r=".6"/>' },
+};
+S.upcoming = new Map(); // stop id -> departures in the next hour (known for stops whose board we loaded)
+function stopModes(s) {
+  const m = [];
+  if (s.pCls & 31) m.push('train');
+  if (s.pCls & 256) m.push('tram');
+  if (s.pCls & ~(31 | 256) || !m.length) m.push('bus');
+  return m;
+}
+function stopScore(s) {
+  const up = S.upcoming.get(s.id);
+  let sc = up != null ? up / 3 : (s.lines || 1);
+  if (s.pCls & 31) sc += 10; // train stations matter
+  if (s.pCls & 256) sc += 5; // trams run every few minutes
+  return sc;
+}
+const stopSize = sc => sc < 2 ? 20 : sc < 5 ? 24 : sc < 10 ? 28 : sc < 18 ? 32 : 38;
+function stopIcon(s, sel) {
+  const modes = stopModes(s), size = stopSize(stopScore(s)) + (sel ? 6 : 0);
+  const parts = modes.map(m => `<span style="background:${MODES[m].c}"><svg viewBox="0 0 24 24">${MODES[m].i}</svg></span>`).join('');
+  const w = size + (modes.length - 1) * size * .72;
+  return L.divIcon({ className: '', html: `<div class="st${sel ? ' sel' : ''}" style="--s:${size}px">${parts}</div>`, iconSize: [w, size], iconAnchor: [w / 2, size / 2] });
+}
 function drawStops() {
   stopLayer.clearLayers();
-  if (S.view.type === 'trip' || S.view.type === 'conn' || map.getZoom() < 15) return;
+  const z = map.getZoom();
+  if (S.view.type === 'trip' || S.view.type === 'conn' || z < 13) return;
   const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
-  for (const s of S.stopCache.values()) {
-    if (!b.contains([s.lat, s.lon])) continue;
-    L.marker([s.lat, s.lon], { icon: icon('stopm' + (s.id === sel ? ' sel' : ''), '', s.id === sel ? 20 : 14), zIndexOffset: s.id === sel ? 400 : 0, title: s.name }).on('click', () => openStop(s)).addTo(stopLayer);
+  const minScore = z >= 15 ? 0 : z === 14 ? 6 : 10; // zoomed out: only the busy ones
+  const list = [...S.stopCache.values()].filter(s => b.contains([s.lat, s.lon]) && (s.id === sel || stopScore(s) >= minScore))
+    .sort((a, b) => stopScore(a) - stopScore(b)); // busy stops drawn on top
+  for (const s of list) {
+    const sc = stopScore(s), isSel = s.id === sel;
+    const m = L.marker([s.lat, s.lon], { icon: stopIcon(s, isSel), zIndexOffset: isSel ? 600 : Math.round(sc * 10), title: s.name }).on('click', () => openStop(s)).addTo(stopLayer);
+    if (isSel || (z >= 16 && sc >= 10) || z >= 18) m.bindTooltip(esc(s.name.replace(/^Luxembourg,\s*/, '')), { permanent: true, direction: 'bottom', offset: [0, stopSize(sc) / 2], className: 'stlbl' });
   }
 }
 
@@ -285,10 +318,10 @@ map.on('moveend', () => {
   clearTimeout(moveT);
   moveT = setTimeout(async () => {
     drawStops(); refreshVehicles();
-    if (map.getZoom() < 15 || S.view.type === 'trip' || S.view.type === 'conn') return;
+    if (map.getZoom() < 13 || S.view.type === 'trip' || S.view.type === 'conn') return;
     const c = map.getCenter(), ne = map.getBounds().getNorthEast();
-    const r = Math.min(1500, Math.round(dist({ lat: c.lat, lon: c.lng }, { lat: ne.lat, lon: ne.lng })));
-    try { await API.nearby({ lat: c.lat, lon: c.lng }, r, 60); drawStops(); } catch {}
+    const r = Math.min(4000, Math.round(dist({ lat: c.lat, lon: c.lng }, { lat: ne.lat, lon: ne.lng })));
+    try { await API.nearby({ lat: c.lat, lon: c.lng }, r, map.getZoom() >= 15 ? 80 : 200); drawStops(); } catch {}
   }, 400);
 });
 map.on('zoomend', () => $('#map').classList.toggle('zlo', map.getZoom() < 15));
@@ -349,6 +382,8 @@ async function loadNear() {
     const boards = await Promise.allSettled(pick.map(s => API.board(s)));
     const ok = boards.filter(b => b.status === 'fulfilled');
     if (!ok.length && boards.length) throw boards[0].reason;
+    const hour = Date.now() + 3600000;
+    pick.forEach((s, i) => { if (boards[i].status === 'fulfilled') S.upcoming.set(s.id, boards[i].value.filter(d => d.when < hour).length); });
     S.nearStops = pick; S.deps = ok.flatMap(b => b.value); S.depsAt = Date.now(); S.nearAt = c; S.err = null;
     drawStops();
     loadGuess();
@@ -364,7 +399,8 @@ async function loadGuess() { // route to the place you're probably heading to, t
 async function loadStop(stop) {
   try {
     const deps = await API.board(stop, 180, 40);
-    if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); }
+    S.upcoming.set(stop.id, deps.filter(d => d.when < Date.now() + 3600000).length);
+    if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); drawStops(); }
   } catch (e) { if (S.view.type === 'stop') { S.view.err = e.message; render(); } }
 }
 

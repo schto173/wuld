@@ -221,7 +221,7 @@ map.on('moveend', () => {
     try { await API.nearby({ lat: c.lat, lon: c.lng }, r, map.getZoom() >= 15 ? 80 : 200); drawStops(); } catch {}
   }, 400);
 });
-map.on('zoomend', () => $('#map').classList.toggle('zlo', map.getZoom() < 15));
+map.on('zoomend', () => { $('#map').classList.toggle('zlo', map.getZoom() < 15); if (S.view.type === 'stop' && S.view.lines?.length && S.view.mode !== 'route') drawStopLines(S.view); });
 map.on('dragstart', () => { S.follow = false; $('#locateBtn').classList.add('off'); });
 function mapPoint(e) {
   const pt = { lat: e.latlng.lat, lon: e.latlng.lng };
@@ -410,7 +410,7 @@ function drawStopLines(v, fitIt) {
   });
   pick.forEach(([l, k]) => { if (l.coming.length > 1) parts.push({ id: k + 'c', l, kind: 'coming', ll: l.coming }); });
   pick.forEach(([l, k]) => { if (l.passed.length > 1) parts.push({ id: k + 'p', l, kind: 'passed', ll: l.passed }); });
-  const offs = laneOffsets(parts);
+  const offs = map.getZoom() >= 15 ? laneOffsets(parts) : parts.map(p => p.ll.map(() => 0)); // lanes only when zoomed in — a fixed-px offset coils at low zoom
   const draw = kind => parts.forEach((p, k) => p.kind === kind && fn[kind](p, offs[k]));
   const fn = {
     passed: (p, o) => { // where it has been: grey, with its origin

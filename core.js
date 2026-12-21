@@ -119,7 +119,9 @@ function stopScore(s) {
 }
 const stopSize = sc => sc < 2 ? 20 : sc < 5 ? 24 : sc < 10 ? 28 : sc < 18 ? 32 : 38;
 function stopIcon(s, sel, quiet) {
-  const modes = stopModes(s), size = quiet && !sel ? Math.max(12, Math.round(stopSize(stopScore(s)) * .62)) : stopSize(stopScore(s)) + (sel ? 6 : 0);
+  const modes = stopModes(s), z = map.getZoom();
+  let size = quiet && !sel ? Math.max(12, Math.round(stopSize(stopScore(s)) * .62)) : stopSize(stopScore(s)) + (sel ? 6 : 0);
+  if (s.pCls & 31) size = Math.max(size, z < 13 ? 22 : 24); // train stations never shrink away
   const parts = modes.map(m => `<span style="background:${MODES[m].c}"><svg viewBox="0 0 24 24">${MODES[m].i}</svg></span>`).join('');
   const w = size + (modes.length - 1) * size * .72;
   return L.divIcon({ className: '', html: `<div class="st${sel ? ' sel' : ''}" style="--s:${size}px">${parts}</div>`, iconSize: [w, size], iconAnchor: [w / 2, size / 2] });
@@ -127,11 +129,12 @@ function stopIcon(s, sel, quiet) {
 function drawStops() {
   stopLayer.clearLayers();
   const z = map.getZoom();
-  if (z < 13) return;
+  const railOnly = z < 13; // zoomed far out: only train stations, they're the landmarks
+  if (z < 9) return;
   const quiet = S.view.type !== 'near'; // a line or route is drawn: other stops stay, a bit quieter
   const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
   const minScore = (z >= 15 ? 0 : z === 14 ? 6 : 10) + (quiet && z < 16 ? 6 : 0); // zoomed out: only the busy ones
-  const list = [...S.stopCache.values()].filter(s => s.id === sel || (b.contains([s.lat, s.lon]) && stopScore(s) >= minScore))
+  const list = [...S.stopCache.values()].filter(s => s.id === sel || (b.contains([s.lat, s.lon]) && ((s.pCls & 31) ? true : !railOnly && stopScore(s) >= minScore)))
     .sort((a, b) => stopScore(a) - stopScore(b)); // busy stops drawn on top
   for (const s of list) {
     const sc = stopScore(s), isSel = s.id === sel;
@@ -329,3 +332,6 @@ async function loadStop(stop) {
     if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); drawStops(); loadStopLines(S.view); }
   } catch (e) { if (S.view.type === 'stop') { S.view.err = e.message; render(); } }
 }
+
+// every train station in the country, so they're on the map even zoomed far out (stations.json, built in)
+fetch('stations.json').then(r => r.json()).then(list => { for (const s of list) if (!S.stopCache.has(s.id)) S.stopCache.set(s.id, s); drawStops(); }).catch(() => {});

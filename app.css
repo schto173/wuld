@@ -155,7 +155,7 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .legs{list-style:none;margin:0;padding:0}
 .legs .dep{border-bottom:0}
 .walkleg{color:var(--mute);font-size:14px;padding:6px 0 6px 58px;border-left:3px dotted var(--line);margin-left:22px}
-.zlo .veh:not(.sel):not(.mine){min-width:12px;width:12px;height:12px;padding:0;font-size:0;border-width:2px;border-radius:50%}
+.zlo .veh:not(.sel):not(.mine){min-width:24px;height:16px;padding:0 3px;font-size:10px;border-width:1.5px;border-radius:5px}
 
 /* next connection inside search results */
 .nx{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:6px;font-size:13px;color:var(--ink)}

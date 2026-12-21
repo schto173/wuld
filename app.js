@@ -504,8 +504,8 @@ function openStop(stop) {
   map.panTo([stop.lat, stop.lon]);
   loadStop(stop);
 }
-async function openPlace(p) {
-  setView({ type: 'place', place: p, cons: null });
+async function openPlace(p, cons) {
+  setView({ type: 'place', place: p, cons: cons?.length ? cons : null });
   fit(S.me ? [S.me, p] : [p], 15);
   try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { S.view.cons = cons; render(); } }
   catch (e) { if (S.view.place === p) { S.view.err = e.code === 'H890' ? 'No connection found.' : e.message; render(); } }
@@ -623,9 +623,40 @@ function settingsDialog() {
 function saveCell(k, name) { const c = frequentCells().find(f => f.k === k); if (c) placeDialog({ lat: c.lat, lon: c.lon, name: name || suggestName(c) }, false); }
 
 /* ---------- search (stops, addresses, places — from mobiliteit.lu) ---------- */
-$('#searchForm').addEventListener('submit', e => { e.preventDefault(); doSearch(); });
+let lastRes = [], routeCache = new Map(); // key -> {at, cons}
+$('#searchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  // Enter: jump straight to the first result (search first if needed)
+  if (!lastRes.length || lastRes.q !== $('#q').value.trim()) await doSearch();
+  if (lastRes.length) pickResult(0);
+});
 let searchT;
 $('#q').addEventListener('input', () => { clearTimeout(searchT); if (!$('#q').value.trim()) { $('#results').hidden = true; return; } searchT = setTimeout(doSearch, 350); });
+function pickResult(i) {
+  const x = lastRes[i]; if (!x) return;
+  const cached = routeCache.get(routeKey(x));
+  $('#results').hidden = true; $('#q').value = ''; $('#q').blur();
+  openPlace({ id: 'tmp', temp: true, name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, sym: '•', isStop: x.isStop, stopRef: x }, cached?.cons);
+}
+const routeKey = x => (x.lid || x.lat + ',' + x.lon) + '|' + cell(here());
+function nextHTML(cons) {
+  const c = cons.find(c => c.dep > Date.now() - 60000);
+  if (!c) return '<span class="nx none">No connection soon</span>';
+  const leave = c.legs[0].type === 'JNY' ? c.legs[0].dep : c.dep, m = minsTo(leave);
+  const chips = c.legs.filter(l => l.type === 'JNY').map(badge).join('<span class="arr">›</span>');
+  return `<span class="nx">${chips}<span class="nxt">${m <= 0 ? 'leave now' : m < 60 ? 'leave in ' + m + ' min' : 'leave ' + hhmm(leave)} · there ${hhmm(c.arr)}</span></span>`;
+}
+async function fillNext(x, i, q) { // next connection for one result, shown inline
+  const k = routeKey(x);
+  let hit = routeCache.get(k);
+  if (!hit || Date.now() - hit.at > 60000) {
+    try { hit = { at: Date.now(), cons: await API.route(here(), x, 3) }; routeCache.set(k, hit); }
+    catch { hit = { at: Date.now(), cons: [] }; }
+  }
+  if ($('#q').value.trim() !== q) return;
+  const slot = document.querySelector(`#results [data-r="${i}"] .nxslot`);
+  if (slot) slot.innerHTML = nextHTML(hit.cons);
+}
 async function doSearch() {
   const q = $('#q').value.trim(), ul = $('#results');
   if (q.length < 2) return;
@@ -633,13 +664,12 @@ async function doSearch() {
   try {
     const res = await API.search(q);
     if ($('#q').value.trim() !== q) return;
+    lastRes = res; lastRes.q = q;
     if (!res.length) { ul.innerHTML = '<li class="empty">Nothing found</li>'; return; }
-    ul.innerHTML = res.map((x, i) => `<li><button data-r="${i}">${esc(x.name)}<small>${x.isStop ? 'Stop' : 'Place'}${S.me ? ' · ' + (dist(S.me, x) / 1000).toFixed(1) + ' km' : ''}</small></button></li>`).join('');
-    ul.onclick = ev => {
-      const b = ev.target.closest('[data-r]'); if (!b) return;
-      const x = res[+b.dataset.r]; ul.hidden = true; $('#q').value = ''; $('#q').blur();
-      openPlace({ id: 'tmp', temp: true, name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, sym: '•', isStop: x.isStop, stopRef: x });
-    };
+    const near = x => S.me && dist(S.me, x) < 300;
+    ul.innerHTML = res.map((x, i) => `<li><button data-r="${i}">${esc(x.name)}<small>${x.isStop ? 'Stop' : 'Place'}${S.me ? ' · ' + (dist(S.me, x) / 1000).toFixed(1) + ' km' : ''}</small>${i < 4 && !near(x) ? '<span class="nxslot"><span class="nx wait">finding next connection…</span></span>' : ''}</button></li>`).join('');
+    ul.onclick = ev => { const b = ev.target.closest('[data-r]'); if (b) pickResult(+b.dataset.r); };
+    res.slice(0, 4).forEach((x, i) => { if (!near(x)) fillNext(x, i, q); });
   } catch { ul.innerHTML = '<li class="empty">Search unavailable</li>'; }
 }
 

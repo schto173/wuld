@@ -244,7 +244,7 @@ document.addEventListener('click', e => {
     return;
   }
   if (b.dataset.stopmode && S.view.type === 'stop') { setStopMode(b.dataset.stopmode); return; }
-  if (b.dataset.showline && S.view.type === 'stop') { const v = S.view, k = b.dataset.showline; v.show = v.show || new Set(); v.show.has(k) ? v.show.delete(k) : v.show.add(k); drawStopLines(v); render(); return; }
+  if (b.dataset.showline && S.view.type === 'stop') { const v = S.view, k = b.dataset.showline; v.show = v.show || new Set(); v.show.has(k) ? v.show.delete(k) : v.show.add(k); v.showCustom = true; drawStopLines(v); render(); refreshVehicles(); for (const l of shownLines(v)) upgrade(v, l); return; }
   if (b.dataset.place) { const p = S.places.find(x => x.id === b.dataset.place); if (S.view.type === 'place' && S.view.place === p) goNear(); else openPlace(p); return; }
   switch (b.dataset.act) {
     case 'back': {

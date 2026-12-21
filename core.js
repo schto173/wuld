@@ -191,7 +191,7 @@ async function refreshVehicles() {
   }
   if (S.view.type === 'stop' && S.view.mode === 'route') { setVehicles([]); return; }
   if (S.view.type === 'stop' && S.view.lines?.length && map.getZoom() < 13) { // zoomed out to see whole lines: just this stop's vehicles
-    setVehicles(S.view.lines.filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) })));
+    setVehicles(shownLines(S.view).filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) })));
     return;
   }
   if (!S.settings.live || map.getZoom() < 13 || S.view.type === 'conn' || S.view.type === 'place') { setVehicles([]); return; }
@@ -199,11 +199,14 @@ async function refreshVehicles() {
   try {
     let list = await API.radar(map.getBounds().pad(.15), map.getZoom() >= 15 ? 120 : 250);
     const v = S.view;
-    if (v.type === 'stop' && v.lines?.length) { // the stop's own vehicles in their colours, the rest greyed out
-      const used = new Set();
-      const match = x => v.lines.find(l => !used.has(l) && (l.jid === x.jid || (l.line === x.line && l.direction === x.direction && (!l.pos || dist(l.pos, x.pos) < 1500))));
+    if (v.type === 'stop' && v.lines?.length) { // the shown lines' vehicles in their colours, the rest greyed out
+      const used = new Set(), mineL = shownLines(v);
+      const match = x => mineL.find(l => !used.has(l) && (l.jid === x.jid || (l.line === x.line && l.direction === x.direction && (!l.pos || dist(l.pos, x.pos) < 1500))));
       list = list.map(x => { const l = match(x); if (!l) return { ...x, dim: true }; used.add(l); return { ...x, color: l.color, fg: '#fff', mine: true, eta: etaTxt(l) }; });
-      for (const l of v.lines) if (l.pos && !used.has(l)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) });
+      let moved = false;
+      for (const l of used) { const x = list.find(y => y.mine && y.line === l.line && y.direction === l.direction); if (x && l.path && (!l.pos || dist(l.pos, x.pos) > 25)) { placeVehicle(l, x.pos); moved = true; } }
+      if (moved && v.mode !== 'route' && S.view === v) drawStopLines(v); // the solid stretch shrinks as the bus approaches
+      for (const l of mineL) if (l.pos && !used.has(l)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) });
     }
     setVehicles(list);
   } catch {}
@@ -325,80 +328,4 @@ async function loadStop(stop) {
     S.upcoming.set(stop.id, deps.filter(d => d.when < Date.now() + 3600000).length);
     if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); drawStops(); loadStopLines(S.view); }
   } catch (e) { if (S.view.type === 'stop') { S.view.err = e.message; render(); } }
-}
-/* stop view: every line leaving here soon, colour-coded, with where its next vehicle is and where it goes */
-function etaTxt(l) { const m = minsTo(l.when); return m <= 0 ? 'now' : m + '′'; } // minutes until it's at the stop
-const LINE_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#0fa3b1', '#f032e6', '#9a6324', '#2f7d32', '#800000', '#1a237e', '#827717'];
-const LINE_WINDOW_M = 4000; // how far along a traced line to draw, each way from the stop
-function fwdWindow(geo, at, maxM) { let d = 0; for (let k = at + 1; k < geo.length; k++) { d += dist({ lat: geo[k - 1][0], lon: geo[k - 1][1] }, { lat: geo[k][0], lon: geo[k][1] }); if (d > maxM) return k; } return geo.length - 1; }
-function backWindow(geo, at, maxM) { let d = 0; for (let k = at - 1; k >= 0; k--) { d += dist({ lat: geo[k + 1][0], lon: geo[k + 1][1] }, { lat: geo[k][0], lon: geo[k][1] }); if (d > maxM) return k; } return 0; }
-async function loadStopLines(v, fitIt) {
-  if (v.linesBusy || (v.linesAt && Date.now() - v.linesAt < 20000)) return;
-  v.linesBusy = true;
-  const soon = Date.now() + 90 * 60000, seen = new Map();
-  for (const d of [...v.deps].sort((a, b) => a.when - b.when)) {
-    if (d.when > soon || d.when < Date.now() - 60000 || d.cancelled) continue;
-    const k = d.line + '|' + d.direction; if (!seen.has(k)) seen.set(k, d);
-    if (seen.size >= 10) break;
-  }
-  // one colour per line number, kept stable while you look at this stop
-  v.colorOf = v.colorOf || new Map();
-  for (const d of seen.values()) if (!v.colorOf.has(d.line)) v.colorOf.set(d.line, LINE_COLORS[v.colorOf.size % LINE_COLORS.length]);
-  const lines = await Promise.all([...seen.values()].map(async d => {
-    try {
-      const t = await API.trip(d.jid);
-      const geo = t.geo.length ? t.geo : t.stops.map(s => [s.lat, s.lon]);
-      const near = (p, from = 0, to = geo.length - 1) => { let bi = from, bd = Infinity; for (let k = from; k <= to; k++) { const dd = (geo[k][0] - p.lat) ** 2 + ((geo[k][1] - p.lon) * .65) ** 2; if (dd < bd) { bd = dd; bi = k; } } return bi; };
-      const si = t.stops.findIndex(s => s.id === v.stop.id || s.name === v.stop.name);
-      const at = near(si >= 0 ? t.stops[si] : v.stop);
-      const vi = t.pos ? near(t.pos, 0, d.when > Date.now() ? at : geo.length - 1) : null;
-      // only trace a window around this stop — a train route can be 60 km long and would swamp the map —
-      // and snap the ends to the nearest station inside the window, so a line stops at a stop, not mid-track
-      let fwd = fwdWindow(geo, at, LINE_WINDOW_M), back = backWindow(geo, at, LINE_WINDOW_M);
-      const stopIx = t.stops.map(s => near(s));
-      let fwdSnap = at, backSnap = at;
-      for (const gi of stopIx) { if (gi > at && gi <= fwd && gi > fwdSnap) fwdSnap = gi; if (gi < at && gi >= back && (backSnap === at || gi < backSnap)) backSnap = gi; }
-      fwd = fwdSnap > at ? fwdSnap : fwd; back = backSnap < at ? backSnap : back;
-      const vClamp = vi != null ? Math.max(vi, back) : null;
-      const originName = t.stops[stopIx.indexOf(back)] ? t.stops[stopIx.indexOf(back)].name : (t.stops[0]?.name);
-      return { jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line), pos: t.pos, origin: originName, atStop: si,
-        passed: vClamp != null ? geo.slice(back, vClamp + 1) : geo.slice(back, at + 1), coming: vClamp != null && vClamp < at ? geo.slice(vClamp, at + 1) : [], going: geo.slice(at, fwd + 1) };
-    } catch { return null; }
-  }));
-  v.linesBusy = false;
-  if (S.view !== v) return;
-  v.lines = lines.filter(Boolean); v.linesAt = Date.now();
-  drawStopLines(v, fitIt ?? !v.linesFitted); v.linesFitted = true;
-  render(); refreshVehicles();
-}
-const LANE_M = 6; // metres between parallel lanes of different lines sharing a street
-function drawStopLines(v, fitIt) {
-  routeLayer.clearLayers();
-  const pts = [[v.stop.lat, v.stop.lon]];
-  const grey = isDark() ? '#7d8a86' : '#8e9a96';
-  v.show = v.show || new Set();
-  const picked = v.lines.filter(l => v.show.has(l.line + '|' + l.direction));
-  const laneOf = new Map(picked.map((l, i) => [l, (i + 0.5) * LANE_M])); // each line a fixed metric lane, right of travel
-  // where it has been (grey), under everything, with the origin station
-  for (const l of picked) if (l.passed.length > 1) {
-    const o = offsetLine(l.passed, laneOf.get(l));
-    L.polyline(o, { color: grey, weight: 4, opacity: .6, interactive: false }).addTo(routeLayer);
-    if (l.origin) L.marker(o[0], { icon: L.divIcon({ className: '', html: `<div class="originlbl">${esc(l.line)} from ${esc(short(l.origin))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
-  }
-  // still coming to this stop (line colour, slim)
-  for (const l of picked) if (l.coming.length > 1) {
-    const o = offsetLine(l.coming, laneOf.get(l));
-    L.polyline(o, { color: l.color, weight: 4, opacity: .95, interactive: false }).addTo(routeLayer);
-    arrowsAlong(o, l.color, { first: 150, every: 700, max: 6 }); pts.push(o[0]);
-  }
-  // where it goes from here (bold, on top), with the direction label at the end
-  for (const l of picked) if (l.going.length > 1) {
-    const o = offsetLine(l.going, laneOf.get(l));
-    L.polyline(o, { color: '#fff', weight: 8, opacity: .9, interactive: false }).addTo(routeLayer);
-    L.polyline(o, { color: l.color, weight: 5, interactive: false }).addTo(routeLayer);
-    arrowsAlong(o, l.color, { first: 90, every: 800, max: 8 });
-    L.marker(o[o.length - 1], { icon: L.divIcon({ className: '', html: `<div class="linelbl" style="background:${esc(l.color)}">${esc(l.line)} → ${esc(short(l.direction))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
-    pts.push(...o.slice(0, Math.max(2, Math.round(o.length * .35))));
-  }
-  // no auto-zoom: the map stays where the user left it
 }

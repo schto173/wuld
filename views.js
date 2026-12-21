@@ -129,7 +129,7 @@ function renderStop(v) {
   // board: what is coming up and where it goes
   if (v.lines?.length) {
     v.show = v.show || new Set();
-    h += `<div class="sec">Lines here — tap to trace one on the map</div><div class="linechips">${v.lines.map(l => {
+    h += `<div class="sec">Next lines here — tap to show or hide on the map</div><div class="linechips">${v.lines.map(l => {
       const k = l.line + '|' + l.direction, on = v.show.has(k);
       return `<button class="lchip${on ? ' on' : ''}" data-showline="${esc(k)}" style="--c:${esc(l.color)}"><b>${esc(l.line)}</b>${esc(short(l.direction))}<small>${etaTxt(l)}</small></button>`;
     }).join('')}</div>`;
@@ -265,7 +265,8 @@ function offsetLine(ll, metres) {
     let ex = (b[1] - a[1]) * mLon, nn = (b[0] - a[0]) * mLat;      // travel vector (east, north)
     const len = Math.hypot(ex, nn) || 1; ex /= len; nn /= len;
     const rE = nn, rN = -ex;                                       // right-hand normal
-    out.push([ll[i][0] + (rN * metres) / mLat, ll[i][1] + (rE * metres) / mLon]);
+    const m = Array.isArray(metres) ? metres[i] : metres;
+    out.push([ll[i][0] + (rN * m) / mLat, ll[i][1] + (rE * m) / mLon]);
   }
   return out;
 }

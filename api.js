@@ -31,7 +31,7 @@ function hTime(date, t) { // date "YYYYMMDD", t "HHMMSS" or "DDHHMMSS" (day offs
   let off = 0; if (t.length > 6) { off = +t.slice(0, t.length - 6); t = t.slice(-6); }
   return new Date(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8) + off, +t.slice(0, 2), +t.slice(2, 4), +t.slice(4, 6));
 }
-function cleanGeo(ll) { // drop near-duplicate points and back-and-forth spikes (they draw as loops when offset)
+function cleanGeo(ll, stub = 80) { // drop near-duplicate points and back-and-forth spikes (they draw as loops when offset)
   const P = ([a, b]) => ({ lat: a, lon: b });
   let out = [];
   for (const p of ll) if (!out.length || dist(P(out[out.length - 1]), P(p)) > 6) out.push(p);
@@ -41,7 +41,7 @@ function cleanGeo(ll) { // drop near-duplicate points and back-and-forth spikes 
       const a = res[res.length - 1], b = out[k], c = out[k + 1];
       const v1 = [b[0] - a[0], (b[1] - a[1]) * .65], v2 = [c[0] - b[0], (c[1] - b[1]) * .65];
       const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) || 1);
-      if (cos < -.5 && dist(P(a), P(b)) < 80) continue; // sharp reversal over a short stub: skip it
+      if (cos < -.5 && dist(P(a), P(b)) < stub) continue; // sharp reversal over a short stub: skip it
       res.push(b);
     }
     if (out.length > 1) res.push(out[out.length - 1]);

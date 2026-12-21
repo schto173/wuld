@@ -274,7 +274,7 @@ function setVehicles(list) {
   const seen = new Set(), now = performance.now();
   const selJid = S.view.type === 'trip' ? S.view.jid : S.view.type === 'active' ? list[0]?.jid : null;
   for (const v of list) {
-    seen.add(v.jid); v.sel = v.jid === selJid;
+    seen.add(v.jid); v.sel = v.sel || v.jid === selJid;
     let e = vehicles.get(v.jid);
     if (!e) {
       const m = L.marker([v.pos.lat, v.pos.lon], { icon: vehIcon(v), pane: 'vehicles', zIndexOffset: v.sel ? 1000 : 0 }).on('click', () => openTrip({ jid: v.jid, line: v.line, color: v.color, fg: v.fg, kind: v.kind, direction: v.direction }));
@@ -303,9 +303,10 @@ requestAnimationFrame(tick);
 let radarBusy = false;
 async function refreshVehicles() {
   if (document.hidden || radarBusy) return;
-  if (S.view.type === 'active') { // only the vehicle of the leg you're on / waiting for
-    const st = S.active && tripState(S.active), l = st && !st.done && S.active.legs.slice(st.i).find(x => x.type === 'JNY');
-    setVehicles(l?.pos ? [{ jid: l.jid, line: l.line, color: l.color, fg: l.fg, kind: l.kind, direction: l.direction, pos: l.pos, sel: true }] : []);
+  if (S.view.type === 'active') { // the vehicles of your trip: the one you're on and the ones still coming to pick you up
+    const st = S.active && tripState(S.active);
+    const legs = st && !st.done ? S.active.legs.slice(st.i).filter(x => x.type === 'JNY' && x.pos && x.arr > Date.now()).slice(0, 2) : [];
+    setVehicles(legs.map(l => ({ jid: l.jid, line: l.line, color: l.color, fg: l.fg, kind: l.kind, direction: l.direction, pos: l.pos, sel: true })));
     return;
   }
   if (S.view.type === 'trip') { // only the selected vehicle
@@ -618,8 +619,8 @@ function destPin(p) {
   return S.destMarker = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
     .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -38], className: 'lbl' });
 }
-function drawConn(c, dest) { // draws a connection (+ destination pin) and returns the points to frame
-  routeLayer.clearLayers();
+function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and returns the points to frame
+  if (!keep) routeLayer.clearLayers();
   const pts = [];
   for (const l of c.legs) {
     if (l.type === 'JNY') {
@@ -958,6 +959,14 @@ async function trackActive() { // refresh live times + vehicle position of the l
       if (fi >= 0) { const s = t.stops[fi]; l.dep = s.dep || s.arr || l.dep; l.delay = Math.round((l.dep - l.dep0) / 60000); }
       if (ti >= 0) { const s = t.stops[ti]; l.arr = s.arr || s.dep || l.arr; l.stopsLeft = t.stops.slice(fi + 1, ti + 1).filter(s => (s.arr || s.dep) > Date.now()).length; }
       l.pos = t.pos;
+      // where this vehicle comes from: its route up to your boarding stop (only while you're still waiting for it)
+      if (fi >= 0 && Date.now() < l.dep && t.geo.length) {
+        const near = (p, from = 0, to = t.geo.length - 1) => { let bi = from, bd = Infinity; for (let k = from; k <= to; k++) { const [la, lo] = t.geo[k], d = (la - p.lat) ** 2 + ((lo - p.lon) * .65) ** 2; if (d < bd) { bd = d; bi = k; } } return bi; };
+        const board = near(t.stops[fi]);
+        const at = t.pos ? near(t.pos, 0, board) : 0;
+        l.cameFrom = t.geo.slice(0, at + 1);   // already travelled
+        l.comingTo = t.geo.slice(at, board + 1); // still to come, up to your stop
+      } else { delete l.cameFrom; delete l.comingTo; }
     } catch {}
   }));
   // walks follow the leg before them
@@ -965,6 +974,7 @@ async function trackActive() { // refresh live times + vehicle position of the l
   a.arr = a.legs[a.legs.length - 1].arr;
   saveActive(); trackBusy = false;
   render(); refreshVehicles();
+  if (S.view.type === 'active') drawActive(false);
 }
 setInterval(trackActive, 20000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) trackActive(); });
@@ -982,12 +992,26 @@ function renderActiveCard() {
     <span class="ac-when"><b>${m <= 0 ? 'now' : m < 60 ? m + '′' : hhmm(st.at)}</b><small>${hhmm(st.at)}</small></span>`;
 }
 $('#activeCard').addEventListener('click', () => { if ($('#activeCard').dataset.done) endTrip(); else openActive(); });
+function drawActive(fitIt) {
+  const a = S.active; if (!a) return;
+  routeLayer.clearLayers();
+  const extra = [];
+  for (const l of a.legs) { // faded: where your vehicles are coming from (drawn first, so your own route stays on top)
+    if (l.type !== 'JNY' || !l.comingTo?.length || Date.now() >= l.dep) continue;
+    if (l.cameFrom?.length > 1) L.polyline(l.cameFrom, { color: l.color, weight: 4, opacity: .22, interactive: false }).addTo(routeLayer);
+    L.polyline(l.comingTo, { color: l.color, weight: 5, opacity: .5, dashArray: '1 9', lineCap: 'round', interactive: false }).addTo(routeLayer);
+    L.polyline(l.comingTo, { color: l.color, weight: 5, opacity: .3, interactive: false }).addTo(routeLayer);
+    extra.push(...l.comingTo);
+  }
+  const pts = drawConn({ legs: a.legs }, a.dest, true);
+  if (fitIt) fit(pts.concat(extra.length ? [extra[0]] : [], S.me ? [[S.me.lat, S.me.lon]] : []), 16);
+}
 function openActive() {
   if (!S.active) return;
   setView({ type: 'active' });
-  const a = S.active;
-  fit(drawConn({ legs: a.legs }, a.dest).concat(S.me ? [[S.me.lat, S.me.lon]] : []), 16);
+  drawActive(true);
   refreshVehicles();
+  if (S.active.legs.some(l => l.type === 'JNY' && !l.comingTo && Date.now() < l.dep)) trackActive().then(() => S.view.type === 'active' && drawActive(true));
 }
 function renderActive() {
   const a = S.active; if (!a) return '<p class="empty">No trip running.</p>';

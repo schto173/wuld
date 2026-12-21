@@ -165,6 +165,7 @@ const S = {
   view: { type: 'near' }, stopCache: new Map(),
   guess: null, guessRoutes: null, // smart routing to the place you're probably heading to
   places: load('places', []), log: load('log', []), dismissed: load('dismissed', []),
+  favs: load('favs', []), hist: load('hist', []),
   settings: Object.assign({ learn: true, live: true }, load('settings', {})),
 };
 
@@ -694,7 +695,7 @@ function renderStop(v) {
   const saved = S.places.find(p => p.stopId === v.stop.id);
   const mode = v.far ? (v.mode || 'board') : 'board';
   let h = `<div class="sh">${back}<div class="grow"><h2>${esc(v.stop.name)}</h2><p>${S.me ? (v.far ? (dist(S.me, v.stop) / 1000).toFixed(1) + ' km away' : "You're here · " + walkMin(dist(S.me, v.stop)) + ' min walk') : 'Stop'}</p></div>
-    ${saved ? '' : '<button class="star" data-act="savestop">+ Save</button>'}</div>`;
+    ${favBtn(v)}${saved ? '' : '<button class="star" data-act="savestop">+ Save</button>'}</div>`;
   if (v.far) h += `<div class="seg wide2"><button class="${mode === 'board' ? 'on' : ''}" data-stopmode="board">Coming up</button><button class="${mode === 'route' ? 'on' : ''}" data-stopmode="route">Route here</button></div>`;
 
   if (mode === 'route') { // how to get TO this stop
@@ -720,13 +721,14 @@ function renderStop(v) {
   const rs = rows(v.deps, false).map(r => v.colorOf?.has(r.d.line) ? { ...r, d: { ...r.d, color: v.colorOf.get(r.d.line), fg: '#fff' } } : r); // same colours as on the map
   return h + (rs.length ? `<ul class="deps">${rs.map(r => depRow(r, { noWalk: true })).join('')}</ul>` : '<p class="empty">No departures in the next three hours.</p>');
 }
+const favBtn = v => `<button class="favbtn${isFav(v) ? ' on' : ''}" data-act="favroute" aria-label="Favourite this route">${isFav(v) ? '★' : '☆'}</button>`;
 function planBar(v) {
   return `<button class="planbar" data-act="plan"><svg viewBox="0 0 24 24"><path d="M12 2v6M12 2l3 3M12 2 9 5"/><circle cx="12" cy="15" r="6"/><path d="M12 12v3l2 1"/></svg><span><b>${planLabel(v)}</b><small>tap to change start or time</small></span><span class="chev">›</span></button>`;
 }
 function renderPlace(v) {
   const p = v.place;
   let h = `<div class="sh">${back}<div class="grow"><h2>${p.temp ? '' : 'To '}${esc(p.name)}</h2><p>${S.me ? (dist(originPt(v), p) / 1000).toFixed(1) + ' km · ' : ''}${v.arrive ? 'arrive by ' + hhmm(v.when) : v.when ? 'leave ' + hhmm(v.when) : 'leaving now'}</p></div>
-    <button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>` + planBar(v);
+    ${favBtn(v)}<button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>` + planBar(v);
   if (v.err || v.cons?.length === 0) { // routing failed or found nothing (often: it's too close) → walking is the answer
     const w = walkOpt(p);
     if (w) return h + `<ul class="deps">${w}</ul><p class="hint">${v.walkOnly ? 'Close enough to walk. The route is on the map.' : "It's close: walking is the way."}</p>`;
@@ -791,7 +793,7 @@ function openStop(stop) {
   if (sheetIdx === 0) setSheet(1);
   map.panTo([stop.lat, stop.lon]);
   loadStop(stop);
-  if (far) { setBusy(1); API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; S.view.shown = c.find(x => x.arr > Date.now()); render(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } }).finally(() => setBusy(-1)); }
+  if (far) { setBusy(1); API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; S.view.shown = c.find(x => x.arr > Date.now()); recordHistory(S.view); render(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } }).finally(() => setBusy(-1)); }
 }
 async function openPlace(p, cons, plan = {}) {
   setView({ type: 'place', place: p, cons: cons?.length ? cons : null, origin: plan.origin || null, when: plan.when || null, arrive: !!plan.arrive });
@@ -811,7 +813,7 @@ async function routePlace() {
   setBusy(1);
   try {
     const cons = await API.route(from, p, 6, { when: v.when, arrive: v.arrive });
-    if (S.view === v) { v.cons = cons; v.shown = cons.find(c => c.arr > Date.now()) || cons[0]; render(); showBest(); }
+    if (S.view === v) { v.cons = cons; v.shown = cons.find(c => c.arr > Date.now()) || cons[0]; recordHistory(v); render(); showBest(); }
   } catch (e) { if (S.view === v) { v.err = e.message; v.offline = !navigator.onLine || /HTTP|fetch|network/i.test(e.message); render(); } }
   finally { setBusy(-1); }
 }
@@ -1114,7 +1116,9 @@ $('#searchForm').addEventListener('submit', async e => {
   if (lastRes.length) pickResult(0);
 });
 let searchT;
-$('#q').addEventListener('input', () => { clearTimeout(searchT); if (!$('#q').value.trim()) { $('#results').hidden = true; return; } searchT = setTimeout(doSearch, 350); });
+$('#q').addEventListener('input', () => { clearTimeout(searchT); if (!$('#q').value.trim()) { showLauncher(); return; } searchT = setTimeout(doSearch, 350); });
+$('#q').addEventListener('focus', () => { if (!$('#q').value.trim()) showLauncher(); });
+$('#q').addEventListener('blur', () => setTimeout(() => { if (!$('#q').value.trim()) $('#results').hidden = true; }, 200));
 function pickResult(i) {
   const x = lastRes[i]; if (!x) return;
   const cached = routeCache.get(routeKey(x));
@@ -1195,6 +1199,7 @@ document.addEventListener('click', e => {
     case 'saveplace': { const p = S.view.place; placeDialog({ lat: p.lat, lon: p.lon, addr: p.name, name: p.name === 'Dropped pin' ? '' : p.name.split(',').pop().trim(), stopId: p.isStop ? p.stopRef?.id : undefined }, 'name'); break; }
     case 'editplace': placeDialog(S.view.place, 'name'); break;
     case 'plan': openPlanner({ origin: S.view.origin, dest: S.view.type === 'place' ? S.view.place : S.view.stop, when: S.view.when, arrive: S.view.arrive }); break;
+    case 'favroute': toggleFav(S.view); break;
     case 'placedeps': openStop(S.view.place.stopRef); break;
     case 'savecell': saveCell(b.dataset.k, b.dataset.n); break;
     case 'nocell': S.dismissed.push(b.dataset.k); save('dismissed', S.dismissed); render(); break;
@@ -1244,6 +1249,53 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { if
 
 /* ---------- active trip: the connection you're taking, pinned on top and tracked live ---------- */
 const short = n => String(n || '').replace(/^Luxembourg,\s*/, '');
+/* favourite & recent routes (destination + optional custom start), kept on this device */
+const ptLite = p => p ? { name: p.name, lat: +(+p.lat).toFixed(6), lon: +(+p.lon).toFixed(6), lid: p.lid, isStop: !!(p.isStop || p.stopId) } : null;
+const idOf = p => p ? (p.lid || p.lat.toFixed(4) + ',' + p.lon.toFixed(4)) : 'me';
+const routeKeyOf = (origin, dest) => idOf(origin) + '>' + idOf(dest);
+function timeAgo(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
+  const h = Math.round(m / 60); if (h < 24) return h + 'h ago';
+  return Math.round(h / 24) + 'd ago';
+}
+function isFav(v) { return S.favs.some(f => f.key === routeKeyOf(v.origin, v.place || v.stop)); }
+function toggleFav(v) {
+  const dest = v.place || v.stop; if (!dest) return;
+  const key = routeKeyOf(v.origin, dest);
+  const i = S.favs.findIndex(f => f.key === key);
+  if (i >= 0) { S.favs.splice(i, 1); toast('Removed from favourites'); }
+  else { S.favs.unshift({ key, origin: ptLite(v.origin), to: ptLite(dest), arrive: !!v.arrive }); toast('Saved to favourites'); }
+  save('favs', S.favs); render();
+}
+function recordHistory(v) {
+  const dest = v.place || v.stop; if (!dest) return;
+  const key = routeKeyOf(v.origin, dest);
+  S.hist = S.hist.filter(h => h.key !== key);
+  S.hist.unshift({ key, origin: ptLite(v.origin), to: ptLite(dest), t: Date.now() });
+  if (S.hist.length > 25) S.hist.length = 25;
+  save('hist', S.hist);
+}
+function openSavedRoute(r) {
+  const d = r.to;
+  openPlace({ id: 'tmp', temp: true, name: d.name, lat: d.lat, lon: d.lon, lid: d.lid, sym: '•', isStop: d.isStop, stopRef: d.isStop ? d : null }, null, { origin: r.origin, arrive: r.arrive });
+}
+function routeTitle(r) { return (r.origin ? esc(short(r.origin.name)) + ' → ' : '') + esc(short(r.to.name)); }
+// launcher shown when the search box is empty: your favourite and recent routes
+function showLauncher() {
+  const ul = $('#results');
+  if (!S.favs.length && !S.hist.length) { ul.hidden = true; return; }
+  let h = '';
+  if (S.favs.length) h += '<li class="rsec">★ Favourites</li>' + S.favs.map((f, i) => `<li><button data-fav="${i}"><span class="rt">${routeTitle(f)}</span><small>${f.origin ? 'custom start' : 'from your location'}${f.arrive ? ' · arrive by' : ''}</small></button></li>`).join('');
+  if (S.hist.length) h += '<li class="rsec">Recent</li>' + S.hist.slice(0, 8).map((f, i) => `<li><button data-hist="${i}"><span class="rt">${routeTitle(f)}</span><small>${timeAgo(f.t)}</small></button></li>`).join('');
+  ul.innerHTML = h; ul.hidden = false;
+  ul.onclick = ev => {
+    const fb = ev.target.closest('[data-fav]'), hb = ev.target.closest('[data-hist]');
+    if (!fb && !hb) return;
+    ul.hidden = true; $('#q').value = ''; $('#q').blur();
+    openSavedRoute(fb ? S.favs[+fb.dataset.fav] : S.hist[+hb.dataset.hist]);
+  };
+}
 const ptOf = x => ({ id: x.id, name: x.name, lat: x.lat, lon: x.lon });
 function loadActive() {
   const a = load('active', null); if (!a) return null;

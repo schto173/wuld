@@ -280,3 +280,9 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .planrow button{color:var(--accent);font-weight:600}
 .originm{width:18px;height:18px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 .seg.wide2{grid-template-columns:1fr 1fr;margin:0 0 10px}
+
+/* favourite-route star + launcher rows */
+.favbtn{border:0;background:var(--bg2);border-radius:50%;width:40px;height:40px;font-size:20px;color:var(--mute);flex:none;line-height:1}
+.favbtn.on{color:#f5a623}
+.rsec{list-style:none;padding:8px 12px 4px;font-size:12px;font-weight:700;color:var(--mute);text-transform:uppercase;letter-spacing:.03em}
+#results .rt{display:block;font-weight:600}

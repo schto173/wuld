@@ -223,7 +223,7 @@ const vehLayer = L.layerGroup().addTo(map);
 let meMarker = null;
 
 const icon = (cls, html = '', size = 14) => L.divIcon({ className: '', html: `<div class="${cls}">${html}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
-const vehIcon = v => L.divIcon({ className: '', html: `<div class="veh ${v.kind}${v.sel ? ' sel' : ''}${v.dim ? ' dim' : ''}" style="background:${esc(v.color)};color:${esc(v.fg)}">${esc(v.line)}${v.eta ? `<em>${esc(v.eta)}</em>` : ''}</div>`, iconSize: [34, 22], iconAnchor: [17, 11] });
+const vehIcon = v => L.divIcon({ className: '', html: `<div class="veh ${v.kind}${v.sel ? ' sel' : ''}${v.mine ? ' mine' : ''}${v.dim ? ' dim' : ''}" style="background:${esc(v.color)};color:${esc(v.fg)}">${esc(v.line)}${v.eta ? `<em>${esc(v.eta)}</em>` : ''}</div>`, iconSize: [34, 22], iconAnchor: [17, 11] });
 
 function drawMe() {
   if (!S.me) return;
@@ -293,7 +293,7 @@ function setVehicles(list) {
     } else {
       const cur = e.marker.getLatLng();
       e.from = { lat: cur.lat, lon: cur.lng }; e.to = v.pos; e.t0 = now;
-      if (e.data.sel !== v.sel || e.data.dim !== v.dim || e.data.color !== v.color || e.data.line !== v.line || e.data.eta !== v.eta) e.marker.setIcon(vehIcon(v));
+      if (e.data.sel !== v.sel || e.data.mine !== v.mine || e.data.dim !== v.dim || e.data.color !== v.color || e.data.line !== v.line || e.data.eta !== v.eta) e.marker.setIcon(vehIcon(v));
       e.data = v;
     }
   }
@@ -325,7 +325,7 @@ async function refreshVehicles() {
     return;
   }
   if (S.view.type === 'stop' && S.view.lines?.length && map.getZoom() < 13) { // zoomed out to see whole lines: just this stop's vehicles
-    setVehicles(S.view.lines.filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, sel: true, eta: etaTxt(l) })));
+    setVehicles(S.view.lines.filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) })));
     return;
   }
   if (!S.settings.live || map.getZoom() < 13 || S.view.type === 'conn' || S.view.type === 'place') { setVehicles([]); return; }
@@ -335,8 +335,8 @@ async function refreshVehicles() {
     const v = S.view;
     if (v.type === 'stop' && v.lines?.length) { // the stop's own vehicles in their colours, the rest greyed out
       const mine = new Map(v.lines.map(l => [l.jid, l]));
-      list = list.map(x => mine.has(x.jid) ? { ...x, color: mine.get(x.jid).color, fg: '#fff', sel: true, eta: etaTxt(mine.get(x.jid)) } : { ...x, dim: true });
-      for (const l of v.lines) if (l.pos && !list.some(x => x.jid === l.jid)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, sel: true, eta: etaTxt(l) });
+      list = list.map(x => mine.has(x.jid) ? { ...x, color: mine.get(x.jid).color, fg: '#fff', mine: true, eta: etaTxt(mine.get(x.jid)) } : { ...x, dim: true });
+      for (const l of v.lines) if (l.pos && !list.some(x => x.jid === l.jid)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) });
     }
     setVehicles(list);
   } catch {}
@@ -507,7 +507,7 @@ function laneOffsets(parts) { // parts: [{id, ll}] → per-part array of pixel o
       for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) occ.get((r + dr) + ':' + (c + dc))?.forEach(x => set.add(x));
       if (set.size < 2) return 0;
       const ids = [...set].sort((x, y) => order.get(x) - order.get(y));
-      return (ids.indexOf(p.id) - (ids.length - 1) / 2) * LANE_PX;
+      return -(ids.indexOf(p.id) + .5) * LANE_PX; // negative = right of travel direction (traffic drives on the right)
     });
     for (let k = 1; k < raw.length - 1; k++) if (raw[k - 1] === raw[k + 1] && raw[k] !== raw[k - 1]) raw[k] = raw[k - 1]; // smooth one-point blips
     return raw;
@@ -528,11 +528,15 @@ function drawStopLines(v, fitIt) {
   const pts = [[v.stop.lat, v.stop.lon]];
   const grey = isDark() ? '#7d8a86' : '#8e9a96';
   const parts = [];
-  v.lines.forEach((l, k) => { // going first: it gets the stable middle lanes
+  v.show = v.show || new Set();
+  const shown = l => v.show.has(l.line + '|' + l.direction);
+  v.lines = v.lines; // (all lines keep their live vehicle on the map; routes only for the chosen ones)
+  const pick = v.lines.map((l, k) => [l, k]).filter(([l]) => shown(l));
+  pick.forEach(([l, k]) => { // going first: it gets the inner lanes
     if (l.going.length > 1) parts.push({ id: k + 'g', l, kind: 'going', ll: l.going });
   });
-  v.lines.forEach((l, k) => { if (l.coming.length > 1) parts.push({ id: k + 'c', l, kind: 'coming', ll: l.coming }); });
-  v.lines.forEach((l, k) => { if (l.passed.length > 1) parts.push({ id: k + 'p', l, kind: 'passed', ll: l.passed }); });
+  pick.forEach(([l, k]) => { if (l.coming.length > 1) parts.push({ id: k + 'c', l, kind: 'coming', ll: l.coming }); });
+  pick.forEach(([l, k]) => { if (l.passed.length > 1) parts.push({ id: k + 'p', l, kind: 'passed', ll: l.passed }); });
   const offs = laneOffsets(parts);
   const draw = kind => parts.forEach((p, k) => p.kind === kind && fn[kind](p, offs[k]));
   const fn = {
@@ -656,6 +660,13 @@ function renderStop(v) {
   const saved = S.places.find(p => p.stopId === v.stop.id);
   let h = `<div class="sh">${back}<div class="grow"><h2>${esc(v.stop.name)}</h2><p>${S.me ? (v.far ? (dist(S.me, v.stop) / 1000).toFixed(1) + ' km away' : "You're here · " + walkMin(dist(S.me, v.stop)) + ' min walk') : 'Stop'}</p></div>
     ${v.far ? '<button class="star" data-act="routestop">Route</button>' : ''}${saved ? '' : '<button class="star" data-act="savestop">+ Save</button>'}</div>`;
+  if (v.lines?.length) {
+    v.show = v.show || new Set();
+    h += `<div class="sec">Lines here: tap to show on the map</div><div class="linechips">${v.lines.map(l => {
+      const k = l.line + '|' + l.direction, on = v.show.has(k);
+      return `<button class="lchip${on ? ' on' : ''}" data-showline="${esc(k)}" style="--c:${esc(l.color)}"><b>${esc(l.line)}</b>${esc(short(l.direction))}<small>${etaTxt(l)}</small></button>`;
+    }).join('')}</div>`;
+  }
   if (v.far) {
     const cons = (v.cons || []).filter(c => c.arr > Date.now());
     h += '<div class="sec">Get there</div><ul class="deps">' + walkOpt(v.stop) + '</ul>' + (!v.cons ? '<p class="empty">Finding connections…</p>' : cons.length ? `<ul class="deps">${cons.map(connRow).join('')}</ul>` : '<p class="empty">No public transport connection found.</p>');
@@ -1038,6 +1049,7 @@ document.addEventListener('click', e => {
     else if (r.t === 'leg') openTrip({ jid: r.l.jid, line: r.l.line, color: r.l.color, fg: r.l.fg, kind: r.l.kind, direction: r.l.direction });
     return;
   }
+  if (b.dataset.showline && S.view.type === 'stop') { const v = S.view, k = b.dataset.showline; v.show = v.show || new Set(); v.show.has(k) ? v.show.delete(k) : v.show.add(k); drawStopLines(v); render(); return; }
   if (b.dataset.place) { const p = S.places.find(x => x.id === b.dataset.place); if (S.view.type === 'place' && S.view.place === p) goNear(); else openPlace(p); return; }
   switch (b.dataset.act) {
     case 'back': {

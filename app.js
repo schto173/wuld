@@ -300,18 +300,39 @@ function fit(points, maxZoom = 17) {
 }
 
 /* ---------- geolocation ---------- */
+let geoWatch = null, geoFirst = true;
 function startGeo() {
-  if (!navigator.geolocation) { S.geoErr = 'not supported'; loadNear(); return; }
-  let first = true;
-  navigator.geolocation.watchPosition(pos => {
+  if (!window.isSecureContext) { S.geoErr = { code: 'insecure' }; loadNear(); return; }
+  if (!navigator.geolocation) { S.geoErr = { code: 'unsupported' }; loadNear(); return; }
+  if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+  geoWatch = navigator.geolocation.watchPosition(pos => {
+    const firstFix = !S.me;
     S.me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy };
-    drawMe(); logPosition(S.me);
-    if (first) { first = false; map.setView([S.me.lat, S.me.lon], 16); }
+    S.geoErr = null; drawMe(); logPosition(S.me);
+    if (geoFirst || firstFix) { geoFirst = false; map.setView([S.me.lat, S.me.lon], 16); render(); }
     else if (S.follow && S.view.type === 'near') map.panTo([S.me.lat, S.me.lon]);
     if (!S.nearAt || dist(S.nearAt, S.me) > 150) loadNear();
-  }, err => { if (first) { first = false; S.geoErr = err.message || 'unavailable'; loadNear(); } },
-  { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
-  setTimeout(() => { if (!S.nearAt && !S.me) { S.geoErr = S.geoErr || 'no fix yet'; loadNear(); } }, 8000);
+  }, err => {
+    if (S.me && err.code !== 1) return; // brief GPS hiccup: keep the last fix
+    S.geoErr = { code: err.code, msg: err.message };
+    if (geoFirst) { geoFirst = false; loadNear(); } else render();
+  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+  setTimeout(() => { if (!S.nearAt && !S.me) { S.geoErr = S.geoErr || { code: 'slow' }; loadNear(); } }, 8000);
+}
+function geoHelp() {
+  const e = S.geoErr || {}, ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua), inApp = /FBAN|FBAV|Instagram|WhatsApp|Discord|Snapchat|Line\/|; wv\)|Claude/i.test(ua);
+  if (e.code === 'insecure') return 'Location only works over https://. Open the https address of this page.';
+  if (e.code === 'unsupported') return 'This browser has no location support.';
+  if (e.code === 1) {
+    if (inApp) return 'You opened this inside another app, which blocks location. Open it in ' + (ios ? 'Safari' : 'Chrome') + ' instead.';
+    return ios
+      ? 'Location is blocked. In Safari tap “aA” → Website Settings → Location → Allow. Also check Settings → Privacy & Security → Location Services → Safari Websites → While Using.'
+      : 'Location is blocked. Tap the icon left of the address → Permissions → Location → Allow. Also check Settings → Apps → Chrome → Permissions → Location.';
+  }
+  if (e.code === 2) return 'Your phone can’t find its position. Is location (GPS) switched on?';
+  if (e.code === 3 || e.code === 'slow') return 'Still waiting for a GPS fix…';
+  return 'Location unavailable.';
 }
 
 /* ---------- loading ---------- */
@@ -412,7 +433,7 @@ function renderNear() {
   const first = S.nearStops[0];
   let h = `<div class="sh"><div class="grow"><h2>${S.me ? 'Near you' : 'Near map centre'}</h2>
     <p>${first ? esc(first.name) + ' · ' + walkMin(first.dist) + ' min walk · ' : ''}${S.depsAt ? 'live · ' + hhmm(new Date(S.depsAt)) : 'loading…'}</p></div></div>`;
-  if (S.geoErr && !S.me) h += `<div class="banner">Location is off (${esc(S.geoErr)}). Showing the map centre — long-press the map to pick a spot.</div>`;
+  if (S.geoErr && !S.me) h += `<div class="banner"><b>No location.</b> ${esc(geoHelp())}<br>Meanwhile: showing the map centre. Long-press the map to pick a spot.<div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="btn" data-act="geo">Try again</button></div></div>`;
   if (S.err) return h + errBanner(S.err);
   const sug = S.me && frequentCells().find(c => dist(c, S.me) < 250);
   if (sug) {
@@ -695,6 +716,7 @@ document.addEventListener('click', e => {
       break;
     }
     case 'settings': settingsDialog(); break;
+    case 'geo': S.geoErr = { code: 'slow' }; render(); startGeo(); break;
     case 'addplace': { const c = here(); toast('Tip: long-press anywhere on the map to save that spot'); placeDialog({ lat: c.lat, lon: c.lon, name: '' }, false); break; }
     case 'savestop': placeDialog({ lat: S.view.stop.lat, lon: S.view.stop.lon, name: S.view.stop.name.split(',').pop().trim(), stopId: S.view.stop.id }, false); break;
     case 'saveplace': placeDialog({ ...S.view.place, id: null, temp: false }, false); break;
@@ -705,7 +727,7 @@ document.addEventListener('click', e => {
   }
 });
 $('#settingsBtn').addEventListener('click', settingsDialog);
-$('#locateBtn').addEventListener('click', () => { if (!S.me) { toast('Waiting for your location…'); return; } goNear(); if (!S.nearAt || dist(S.nearAt, S.me) > 100) loadNear(); });
+$('#locateBtn').addEventListener('click', () => { if (!S.me) { toast('Asking for your location…'); startGeo(); return; } goNear(); if (!S.nearAt || dist(S.nearAt, S.me) > 100) loadNear(); });
 $('#dialog').addEventListener('click', e => { if (e.target.id === 'dialog') $('#dialog').hidden = true; });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#dialog').hidden) $('#dialog').hidden = true; else if (S.view.type !== 'near') goNear(); } });
 

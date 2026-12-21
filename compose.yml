@@ -1,9 +1,22 @@
+# Fixed project name, so this stack never collides with another folder that has a `web` service.
+name: ${STACK:-wuld}
+
 services:
   web:
-    image: nginx:1.27-alpine
-    container_name: ${CONTAINER_PREFIX:-wuld}_web
+    build: .
+    container_name: ${STACK:-wuld}-web
     restart: unless-stopped
-    volumes:
-      - ./:/usr/share/nginx/html:ro
-    ports:
-      - "${WULD_PORT:-8087}:80"
+    networks:
+      - traefik_default
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik_default
+      - traefik.http.routers.${STACK:-wuld}.rule=Host(`${DOMAIN:?set DOMAIN in .env}`)
+      - traefik.http.routers.${STACK:-wuld}.entrypoints=websecure
+      - traefik.http.routers.${STACK:-wuld}.tls=true
+      - traefik.http.routers.${STACK:-wuld}.tls.certresolver=letsencrypt
+      - traefik.http.services.${STACK:-wuld}.loadbalancer.server.port=80
+
+networks:
+  traefik_default:
+    external: true

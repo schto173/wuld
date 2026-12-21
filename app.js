@@ -554,7 +554,7 @@ function drawStopLines(v, fitIt) {
     },
   };
   draw('passed'); draw('coming'); draw('going');
-  if (fitIt) fit(pts, 15);
+  // no auto-zoom: the map stays where the user left it
 }
 
 /* ---------- rows ---------- */
@@ -1037,7 +1037,7 @@ document.addEventListener('click', e => {
   switch (b.dataset.act) {
     case 'back': {
       const f = S.view.from;
-      if (f && f.type === 'stop') { setView(f); if (f.lines) drawStopLines(f, true); }
+      if (f && f.type === 'stop') { setView(f); if (f.lines) drawStopLines(f); }
       else if (f && f.type === 'conn') openConn(f.conn, f.from);
       else if (f && f.type === 'place') { setView(f); showBest(); }
       else if (f && f.type === 'near') goNear();

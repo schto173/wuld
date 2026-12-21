@@ -221,7 +221,7 @@ map.on('moveend', () => {
     try { await API.nearby({ lat: c.lat, lon: c.lng }, r, map.getZoom() >= 15 ? 80 : 200); drawStops(); } catch {}
   }, 400);
 });
-map.on('zoomend', () => { $('#map').classList.toggle('zlo', map.getZoom() < 15); if (S.view.type === 'stop' && S.view.lines?.length && S.view.mode !== 'route') drawStopLines(S.view); });
+map.on('zoomend', () => $('#map').classList.toggle('zlo', map.getZoom() < 15));
 map.on('dragstart', () => { S.follow = false; $('#locateBtn').classList.add('off'); });
 function mapPoint(e) {
   const pt = { lat: e.latlng.lat, lon: e.latlng.lng };
@@ -352,10 +352,16 @@ async function loadStopLines(v, fitIt) {
       const si = t.stops.findIndex(s => s.id === v.stop.id || s.name === v.stop.name);
       const at = near(si >= 0 ? t.stops[si] : v.stop);
       const vi = t.pos ? near(t.pos, 0, d.when > Date.now() ? at : geo.length - 1) : null;
-      // only trace a window around this stop — a train route can be 60 km long and would swamp the map
-      const fwd = fwdWindow(geo, at, LINE_WINDOW_M), back = backWindow(geo, at, LINE_WINDOW_M);
+      // only trace a window around this stop — a train route can be 60 km long and would swamp the map —
+      // and snap the ends to the nearest station inside the window, so a line stops at a stop, not mid-track
+      let fwd = fwdWindow(geo, at, LINE_WINDOW_M), back = backWindow(geo, at, LINE_WINDOW_M);
+      const stopIx = t.stops.map(s => near(s));
+      let fwdSnap = at, backSnap = at;
+      for (const gi of stopIx) { if (gi > at && gi <= fwd && gi > fwdSnap) fwdSnap = gi; if (gi < at && gi >= back && (backSnap === at || gi < backSnap)) backSnap = gi; }
+      fwd = fwdSnap > at ? fwdSnap : fwd; back = backSnap < at ? backSnap : back;
       const vClamp = vi != null ? Math.max(vi, back) : null;
-      return { jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line), pos: t.pos, origin: t.stops[Math.max(0, back)]?.name || t.stops[0]?.name, atStop: si,
+      const originName = t.stops[stopIx.indexOf(back)] ? t.stops[stopIx.indexOf(back)].name : (t.stops[0]?.name);
+      return { jid: d.jid, line: d.line, kind: d.kind, direction: d.direction, when: d.when, color: v.colorOf.get(d.line), pos: t.pos, origin: originName, atStop: si,
         passed: vClamp != null ? geo.slice(back, vClamp + 1) : geo.slice(back, at + 1), coming: vClamp != null && vClamp < at ? geo.slice(vClamp, at + 1) : [], going: geo.slice(at, fwd + 1) };
     } catch { return null; }
   }));
@@ -365,71 +371,34 @@ async function loadStopLines(v, fitIt) {
   drawStopLines(v, fitIt ?? !v.linesFitted); v.linesFitted = true;
   render(); refreshVehicles();
 }
-/* side-by-side lines: where several lines (or two directions of one line) share a street, each gets its own lane */
-const LANE_PX = 7;
-function laneOffsets(parts) { // parts: [{id, ll}] → per-part array of pixel offsets, one per vertex
-  const cellOf = (la, lo) => Math.round(la / .00025) + ':' + Math.round(lo / .00036); // ~28 m cells
-  const occ = new Map(), order = new Map(parts.map((p, k) => [p.id, k]));
-  for (const p of parts) for (let k = 0; k < p.ll.length; k++) { // densify every ~20 m so every street cell is marked
-    const a = p.ll[k], b = p.ll[k + 1] || a, n = Math.max(1, Math.ceil(dist({ lat: a[0], lon: a[1] }, { lat: b[0], lon: b[1] }) / 20));
-    for (let q = 0; q < n; q++) { const key = cellOf(a[0] + (b[0] - a[0]) * q / n, a[1] + (b[1] - a[1]) * q / n); (occ.get(key) || occ.set(key, new Set()).get(key)).add(p.id); }
-  }
-  return parts.map(p => {
-    const raw = p.ll.map(([la, lo]) => {
-      const r = Math.round(la / .00025), c = Math.round(lo / .00036), set = new Set();
-      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) occ.get((r + dr) + ':' + (c + dc))?.forEach(x => set.add(x));
-      if (set.size < 2) return 0;
-      const ids = [...set].sort((x, y) => order.get(x) - order.get(y));
-      return -(ids.indexOf(p.id) + .5) * LANE_PX; // negative = right of travel direction (traffic drives on the right)
-    });
-    for (let k = 1; k < raw.length - 1; k++) if (raw[k - 1] === raw[k + 1] && raw[k] !== raw[k - 1]) raw[k] = raw[k - 1]; // smooth one-point blips
-    return raw;
-  });
-}
-function drawLanes(ll, offs, style) { // splits a line into runs of equal offset and draws each run shifted
-  let start = 0;
-  for (let k = 1; k <= ll.length; k++) {
-    if (k === ll.length || offs[k] !== offs[start]) {
-      const run = ll.slice(start, Math.min(k + 1, ll.length));
-      if (run.length > 1) L.polyline(run, { ...style, offset: offs[start], interactive: false }).addTo(routeLayer);
-      start = k;
-    }
-  }
-}
+const LANE_M = 6; // metres between parallel lanes of different lines sharing a street
 function drawStopLines(v, fitIt) {
   routeLayer.clearLayers();
   const pts = [[v.stop.lat, v.stop.lon]];
   const grey = isDark() ? '#7d8a86' : '#8e9a96';
-  const parts = [];
   v.show = v.show || new Set();
-  const shown = l => v.show.has(l.line + '|' + l.direction);
-  v.lines = v.lines; // (all lines keep their live vehicle on the map; routes only for the chosen ones)
-  const pick = v.lines.map((l, k) => [l, k]).filter(([l]) => shown(l));
-  pick.forEach(([l, k]) => { // going first: it gets the inner lanes
-    if (l.going.length > 1) parts.push({ id: k + 'g', l, kind: 'going', ll: l.going });
-  });
-  pick.forEach(([l, k]) => { if (l.coming.length > 1) parts.push({ id: k + 'c', l, kind: 'coming', ll: l.coming }); });
-  pick.forEach(([l, k]) => { if (l.passed.length > 1) parts.push({ id: k + 'p', l, kind: 'passed', ll: l.passed }); });
-  const offs = map.getZoom() >= 15 ? laneOffsets(parts) : parts.map(p => p.ll.map(() => 0)); // lanes only when zoomed in — a fixed-px offset coils at low zoom
-  const draw = kind => parts.forEach((p, k) => p.kind === kind && fn[kind](p, offs[k]));
-  const fn = {
-    passed: (p, o) => { // where it has been: grey, with its origin
-      drawLanes(p.ll, o, { color: grey, weight: 4, opacity: .6 });
-      if (p.l.origin) L.marker(p.ll[0], { icon: L.divIcon({ className: '', html: `<div class="originlbl">${esc(p.l.line)} from ${esc(short(p.l.origin))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
-    },
-    coming: (p, o) => { // still coming to this stop: full line colour, slimmer
-      drawLanes(p.ll, o, { color: p.l.color, weight: 4, opacity: .95 });
-      arrowsAlong(p.ll, p.l.color, { first: 150, every: 700, max: 6, offs: o }); pts.push(p.ll[0]);
-    },
-    going: (p, o) => { // where it goes from here: bold
-      drawLanes(p.ll, o, { color: '#fff', weight: 8, opacity: .9 });
-      drawLanes(p.ll, o, { color: p.l.color, weight: 5 });
-      arrowsAlong(p.ll, p.l.color, { first: 90, every: 800, max: 8, offs: o }); // first arrow right after the stop: which way it leaves
-      const end = p.ll[p.ll.length - 1];
-      L.marker(end, { icon: L.divIcon({ className: '', html: `<div class="linelbl" style="background:${esc(p.l.color)}">${esc(p.l.line)} → ${esc(short(p.l.direction))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
-      pts.push(...p.ll.slice(0, Math.max(2, Math.round(p.ll.length * .35))));
-    },
-  };
-  draw('passed'); draw('coming'); draw('going');
+  const picked = v.lines.filter(l => v.show.has(l.line + '|' + l.direction));
+  const laneOf = new Map(picked.map((l, i) => [l, (i + 0.5) * LANE_M])); // each line a fixed metric lane, right of travel
+  // where it has been (grey), under everything, with the origin station
+  for (const l of picked) if (l.passed.length > 1) {
+    const o = offsetLine(l.passed, laneOf.get(l));
+    L.polyline(o, { color: grey, weight: 4, opacity: .6, interactive: false }).addTo(routeLayer);
+    if (l.origin) L.marker(o[0], { icon: L.divIcon({ className: '', html: `<div class="originlbl">${esc(l.line)} from ${esc(short(l.origin))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
+  }
+  // still coming to this stop (line colour, slim)
+  for (const l of picked) if (l.coming.length > 1) {
+    const o = offsetLine(l.coming, laneOf.get(l));
+    L.polyline(o, { color: l.color, weight: 4, opacity: .95, interactive: false }).addTo(routeLayer);
+    arrowsAlong(o, l.color, { first: 150, every: 700, max: 6 }); pts.push(o[0]);
+  }
+  // where it goes from here (bold, on top), with the direction label at the end
+  for (const l of picked) if (l.going.length > 1) {
+    const o = offsetLine(l.going, laneOf.get(l));
+    L.polyline(o, { color: '#fff', weight: 8, opacity: .9, interactive: false }).addTo(routeLayer);
+    L.polyline(o, { color: l.color, weight: 5, interactive: false }).addTo(routeLayer);
+    arrowsAlong(o, l.color, { first: 90, every: 800, max: 8 });
+    L.marker(o[o.length - 1], { icon: L.divIcon({ className: '', html: `<div class="linelbl" style="background:${esc(l.color)}">${esc(l.line)} → ${esc(short(l.direction))}</div>`, iconSize: [0, 0] }), interactive: false }).addTo(routeLayer);
+    pts.push(...o.slice(0, Math.max(2, Math.round(o.length * .35))));
+  }
   // no auto-zoom: the map stays where the user left it
 }

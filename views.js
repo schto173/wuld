@@ -254,7 +254,22 @@ async function walkPath(l) {
   return w;
 }
 // direction arrows along a line: first one shortly after the start, then every ~`every` metres
-function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = false, offs = null } = {}) {
+// shift a polyline sideways by a real-world distance (metres, + = right of travel). Metric,
+// so it scales with zoom: sub-pixel when zoomed out (lines merge, no coils), clear when zoomed in.
+function offsetLine(ll, metres) {
+  if (!metres || ll.length < 2) return ll;
+  const R = Math.PI / 180, out = [];
+  for (let i = 0; i < ll.length; i++) {
+    const lat = ll[i][0], mLat = 111320, mLon = 111320 * Math.cos(lat * R);
+    const a = ll[Math.max(0, i - 1)], b = ll[Math.min(ll.length - 1, i + 1)];
+    let ex = (b[1] - a[1]) * mLon, nn = (b[0] - a[0]) * mLat;      // travel vector (east, north)
+    const len = Math.hypot(ex, nn) || 1; ex /= len; nn /= len;
+    const rE = nn, rN = -ex;                                       // right-hand normal
+    out.push([ll[i][0] + (rN * metres) / mLat, ll[i][1] + (rE * metres) / mLon]);
+  }
+  return out;
+}
+function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = false } = {}) {
   if (!ll || ll.length < 2) return;
   let next = first, acc = 0, n = 0;
   for (let k = 1; k < ll.length && n < max; k++) {
@@ -262,9 +277,7 @@ function arrowsAlong(ll, color, { first = 120, every = 650, max = 12, faded = fa
     while (d > 0 && acc + d >= next && n < max) {
       const f = (next - acc) / d, lat = a.lat + (b.lat - a.lat) * f, lon = a.lon + (b.lon - a.lon) * f;
       const ang = Math.atan2((b.lon - a.lon) * Math.cos(lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI;
-      const o = offs ? offs[k - 1] || 0 : 0, br = ang * Math.PI / 180; // shift onto the line's lane (left of travel direction)
-      const shift = o ? `translate(${(-Math.cos(br) * o).toFixed(1)}px,${(-Math.sin(br) * o).toFixed(1)}px) ` : '';
-      L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="arw${faded ? ' faded' : ''}" style="--c:${esc(color)};transform:${shift}rotate(${ang.toFixed(0)}deg)"></div>`, iconSize: [16, 16], iconAnchor: [8, 8] }), interactive: false, zIndexOffset: 300 }).addTo(routeLayer);
+      L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="arw${faded ? ' faded' : ''}" style="--c:${esc(color)};transform:rotate(${ang.toFixed(0)}deg)"></div>`, iconSize: [16, 16], iconAnchor: [8, 8] }), interactive: false, zIndexOffset: 300 }).addTo(routeLayer);
       next += every; n++;
     }
     acc += d;

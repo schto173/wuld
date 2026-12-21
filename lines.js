@@ -45,6 +45,43 @@ function smooth(a, r) { // moving average, so lane changes ease in over ~100 m i
   return out;
 }
 
+
+/* Operator shapes detour into each station's coordinate (the building) and back out to the track or
+   street. Cut every such spur to a straight line along the track, with the station projected onto it,
+   and trim the angled stub where a line starts or ends at a station. */
+function bearingOf(a, b) { return Math.atan2((b[1] - a[1]) * .65, b[0] - a[0]); }
+function angDiff(a, b) { let d = Math.abs(a - b) % (2 * Math.PI); return d > Math.PI ? 2 * Math.PI - d : d; }
+function projOn(a, b, p) {
+  const ax = a[1] * .65, ay = a[0], bx = b[1] * .65 - ax, by = b[0] - ay, px = p[1] * .65 - ax, py = p[0] - ay;
+  const t = Math.max(0, Math.min(1, (px * bx + py * by) / ((bx * bx + by * by) || 1)));
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+function despur(ll, stops) {
+  let out = ll.slice();
+  for (const st of stops) {
+    const cum = cumOf(out), s = nearIx(out, st), sp = [st.lat, st.lon];
+    let best = null;
+    for (let i = s; i >= 0 && cum[s] - cum[i] < 400; i--)
+      for (let j = s; j < out.length && cum[j] - cum[i] < 700; j++) {
+        if (j - i < 2) continue;
+        const path = cum[j] - cum[i], d = dist(PT(out[i]), PT(out[j])), excess = path - d;
+        if (excess > 35 && path > 1.4 * d + 25 && (!best || excess > best.excess)) best = { i, j, excess };
+      }
+    if (best) out = [...out.slice(0, best.i + 1), projOn(out[best.i], out[best.j], sp), ...out.slice(best.j)];
+  }
+  return trimEnds(out);
+}
+function trimEnds(ll) {
+  const fix = a => {
+    const cum = cumOf(a); if (cum.at(-1) < 600) return a;
+    const ref = bearingOf(a[ixAt(cum, 220)], a[ixAt(cum, 480)]);
+    let k = 0;
+    while (k < a.length - 2 && cum[k + 1] < 220 && angDiff(bearingOf(a[k], a[k + 1]), ref) > .7) k++;
+    return a.slice(k);
+  };
+  return fix(fix(ll).reverse()).reverse();
+}
+
 /* --- road snapping for buses (cached per stop sequence, so every trip of the line reuses it) --- */
 const snapCache = new Map(), snapDone = new Map(); // promise per stop sequence; finished shapes for instant reuse
 function snapBus(key, wps, legsM) {
@@ -91,13 +128,14 @@ async function prepLine(v, d) {
   };
   // rail: the operator's track shape. Buses: the street-following shape if we already have it, otherwise
   // the operator's shape with its stop spikes removed now, upgraded once OSM answers (see upgrade()).
-  if (d.kind !== 'bus') { setPath(l, geo.slice(back, fwd + 1)); return l; }
+  const winStops = t.stops.filter((st, k) => stopIx[k] >= back && stopIx[k] <= fwd);
+  if (d.kind !== 'bus') { setPath(l, despur(geo.slice(back, fwd + 1), winStops)); return l; }
   const wIx = [...new Set([back, ...stopIx.filter(g => g > back && g < fwd), fwd])].sort((a, b) => a - b);
   const wps = wIx.map(g => { const s = t.stops[stopIx.indexOf(g)]; return s ? { lat: s.lat, lon: s.lon } : PT(geo[g]); });
   const legsM = wIx.slice(1).map((g, i) => cum[g] - cum[wIx[i]]);
   const sk = d.line + ':' + wps.map(p => p.lat.toFixed(5) + ',' + p.lon.toFixed(5)).join(';');
   if (snapDone.has(sk)) { setPath(l, snapDone.get(sk)); l.snapped = true; return l; }
-  setPath(l, cleanGeo(geo.slice(back, fwd + 1), 150));
+  setPath(l, despur(cleanGeo(geo.slice(back, fwd + 1), 150), winStops));
   l.snap = () => snapBus(sk, wps, legsM);
   return l;
 }

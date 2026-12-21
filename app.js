@@ -1,0 +1,714 @@
+/* Wuld — map-first live public transport for Luxembourg.
+   Talks directly to the HAFAS "mgate" endpoint that the mobiliteit.lu web app uses (cdt.hafas.de/gate, CORS-enabled).
+   Unofficial: it may change or stop working at any time. Keep polling gentle.
+   Everything personal (saved places, location history) stays in this browser's localStorage. */
+{
+'use strict';
+
+/* ---------- helpers ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const load = (k, d) => { try { const v = localStorage.getItem('wuld.' + k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem('wuld.' + k, JSON.stringify(v)); } catch {} };
+const pad = n => String(n).padStart(2, '0');
+const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const uid = () => Math.random().toString(36).slice(2, 9);
+function dist(a, b) {
+  const R = 6371e3, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+const walkMin = m => Math.max(1, Math.ceil(m * 1.3 / 80));
+const minsTo = d => Math.round((d - Date.now()) / 60000);
+let toastT;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 2600); }
+
+/* ---------- HAFAS mgate client ---------- */
+const HCI = {
+  url: 'https://cdt.hafas.de/gate',
+  base: { lang: 'en', client: { type: 'WEB', id: 'MMILUX', name: 'webapp' }, ver: '1.43', auth: { type: 'AID', aid: 'SkC81GuwuzL4e0' } },
+};
+async function hci(meth, req, poly = true) {
+  const svc = { meth, req }; if (poly) svc.cfg = { polyEnc: 'GPA' };
+  const r = await fetch(HCI.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...HCI.base, svcReqL: [svc] }) });
+  const j = await r.json().catch(() => null);
+  if (!j) throw new Error('HTTP ' + r.status);
+  if (j.err && j.err !== 'OK') throw new Error(j.errTxt || j.err);
+  const s = j.svcResL?.[0];
+  if (!s || s.err !== 'OK') throw Object.assign(new Error(s?.errTxt || s?.err || 'no data'), { code: s?.err });
+  return s.res;
+}
+const crd = c => ({ lat: c.y / 1e6, lon: c.x / 1e6 });
+const toCrd = p => ({ x: Math.round(p.lon * 1e6), y: Math.round(p.lat * 1e6) });
+const ymd = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+const hms = d => pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+function hTime(date, t) { // date "YYYYMMDD", t "HHMMSS" or "DDHHMMSS" (day offset)
+  if (!date || !t) return null;
+  let off = 0; if (t.length > 6) { off = +t.slice(0, t.length - 6); t = t.slice(-6); }
+  return new Date(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8) + off, +t.slice(0, 2), +t.slice(2, 4), +t.slice(4, 6));
+}
+function decodePoly(str) { // Google polyline algorithm, precision 1e5, lat first
+  const out = []; let i = 0, lat = 0, lon = 0;
+  while (i < str.length) {
+    for (const k of [0, 1]) {
+      let shift = 0, res = 0, b;
+      do { b = str.charCodeAt(i++) - 63; res |= (b & 31) << shift; shift += 5; } while (b >= 32);
+      const v = res & 1 ? ~(res >> 1) : res >> 1;
+      if (k === 0) lat += v; else lon += v;
+    }
+    out.push([lat / 1e5, lon / 1e5]);
+  }
+  return out;
+}
+const rgb = c => c && 'r' in c ? `rgb(${c.r},${c.g},${c.b})` : null;
+const PALETTE = ['#00897b', '#3949ab', '#d81b60', '#6d4c41', '#00838f', '#7b1fa2', '#c62828', '#2e7d32', '#ef6c00', '#455a64'];
+function product(common, prodX) {
+  const p = common.prodL?.[prodX] || {}, ctx = p.prodCtx || {};
+  const cls = p.cls || 0;
+  const kind = cls && cls <= 16 ? 'train' : cls === 256 ? 'tram' : 'bus';
+  let line = String(ctx.line || p.nameS || p.name || '?').trim();
+  if (line.length > 6) line = line.slice(0, 6);
+  const ico = common.icoL?.[p.icoX] || {};
+  let h = 0; for (const c of line) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return { line, kind, color: rgb(ico.bg) || (kind === 'train' ? '#b5121b' : PALETTE[h % PALETTE.length]), fg: rgb(ico.fg) || '#fff', name: String(p.name || '').trim() };
+}
+function parseLoc(l) { return { id: String(l.extId || l.lid), lid: l.lid, name: String(l.name || '').trim(), ...crd(l.crd), dist: l.dist, isStop: l.type === 'S' }; }
+
+const API = {
+  async nearby(p, maxDist = 800, maxLoc = 10) {
+    const r = await hci('LocGeoPos', { ring: { cCrd: toCrd(p), maxDist, minDist: 0 }, getPOIs: false, getStops: true, maxLoc });
+    return (r.locL || []).map(parseLoc).map(s => { S.stopCache.set(s.id, s); return s; });
+  },
+  async board(stop, dur = 120, max = 30) {
+    const now = new Date();
+    const r = await hci('StationBoard', { type: 'DEP', date: ymd(now), time: hms(now), stbLoc: { type: 'S', lid: stop.lid || `A=1@L=${stop.id}@` }, dur, maxJny: max }, false);
+    return (r.jnyL || []).map(j => {
+      const st = j.stbStop || {};
+      const sched = hTime(j.date, st.dTimeS), rt = hTime(j.date, st.dTimeR);
+      return {
+        jid: j.jid, ...product(r.common, j.prodX ?? st.dProdX), direction: String(j.dirTxt || '').trim(), stop,
+        sched, rt, when: rt || sched, delay: rt && sched ? Math.round((rt - sched) / 60000) : null,
+        cancelled: !!(st.dCncl || j.isCncl), pos: j.pos ? crd(j.pos) : null, platform: st.dPltfR?.txt || st.dPltfS?.txt || '',
+      };
+    }).filter(d => d.when);
+  },
+  async trip(jid) {
+    const r = await hci('JourneyDetails', { jid, getPolyline: true });
+    const j = r.journey, c = r.common;
+    const stops = (j.stopL || []).map(s => {
+      const l = c.locL[s.locX] || {};
+      return { ...parseLoc(l), arr: hTime(j.date, s.aTimeR || s.aTimeS), dep: hTime(j.date, s.dTimeR || s.dTimeS), late: s.aTimeR && s.aTimeS ? (hTime(j.date, s.aTimeR) - hTime(j.date, s.aTimeS)) / 60000 : s.dTimeR && s.dTimeS ? (hTime(j.date, s.dTimeR) - hTime(j.date, s.dTimeS)) / 60000 : null };
+    });
+    const geo = (j.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX));
+    return { jid, ...product(c, j.prodX ?? j.prodL?.[0]?.prodX), direction: String(j.dirTxt || '').trim(), stops, geo, pos: j.pos ? crd(j.pos) : null };
+  },
+  async radar(b, max = 200) {
+    const now = new Date();
+    const r = await hci('JourneyGeoPos', { maxJny: max, onlyRT: false, date: ymd(now), time: hms(now), rect: { llCrd: toCrd({ lat: b.getSouth(), lon: b.getWest() }), urCrd: toCrd({ lat: b.getNorth(), lon: b.getEast() }) }, perSize: 30000, perStep: 10000, ageOfReport: true, trainPosMode: 'CALC' }, false);
+    return (r.jnyL || []).filter(j => j.pos).map(j => ({ jid: j.jid, ...product(r.common, j.prodX), direction: String(j.dirTxt || '').trim(), pos: crd(j.pos) }));
+  },
+  async search(q) {
+    const r = await hci('LocMatch', { input: { loc: { type: 'ALL', name: q + '?' }, maxLoc: 8, field: 'S' } });
+    return (r.match?.locL || []).map(parseLoc);
+  },
+  async route(from, to, n = 4) {
+    const now = new Date();
+    const loc = p => p.lid ? { type: 'S', lid: p.lid } : { type: 'C', crd: toCrd(p), name: p.name || 'Location' };
+    const r = await hci('TripSearch', { getPasslist: false, maxChg: -1, minChgTime: 0, depLocL: [loc(from)], arrLocL: [loc(to)], getPolyline: true, outDate: ymd(now), outTime: hms(now), numF: n, outFrwd: true, getPT: true, getIV: false, ushrp: true });
+    const c = r.common;
+    return (r.outConL || []).map(con => {
+      const legs = (con.secL || []).map(s => {
+        const a = c.locL[s.dep.locX] || {}, b = c.locL[s.arr.locX] || {};
+        const dep = hTime(con.date, s.dep.dTimeR || s.dep.dTimeS), arr = hTime(con.date, s.arr.aTimeR || s.arr.aTimeS);
+        const depS = hTime(con.date, s.dep.dTimeS);
+        const leg = { type: s.type, from: parseLoc(a), to: parseLoc(b), dep, arr, delay: dep && depS ? Math.round((dep - depS) / 60000) : null };
+        if (s.type === 'JNY' && s.jny) {
+          Object.assign(leg, product(c, s.jny.prodX ?? s.jny.prodL?.[0]?.prodX), { jid: s.jny.jid, direction: String(s.jny.dirTxt || '').trim(), platform: s.dep.dPltfR?.txt || s.dep.dPltfS?.txt || '' });
+          leg.line_ = (s.jny.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX));
+        } else leg.walk = s.gis?.dist || (leg.from.lat ? Math.round(dist(leg.from, leg.to)) : 0);
+        return leg;
+      }).filter(l => l.dep && l.arr);
+      const pt = legs.filter(l => l.type === 'JNY');
+      return { legs, dep: legs[0]?.dep, arr: legs[legs.length - 1]?.arr, chg: con.chg ?? Math.max(0, pt.length - 1), firstJid: pt[0]?.jid, firstPT: pt[0] };
+    }).filter(c => c.dep && c.arr && c.legs.some(l => l.type === 'JNY'));
+  },
+};
+
+/* ---------- state ---------- */
+const LUX = { lat: 49.6116, lon: 6.1319 };
+const S = {
+  me: null, follow: true, nearAt: null, nearStops: [], deps: [], depsAt: 0, err: null,
+  view: { type: 'near' }, stopCache: new Map(),
+  guess: null, guessRoutes: null, // smart routing to the place you're probably heading to
+  places: load('places', []), log: load('log', []), dismissed: load('dismissed', []),
+  settings: Object.assign({ learn: true, live: true }, load('settings', {})),
+};
+
+/* ---------- learning ---------- */
+const cell = p => Math.round(p.lat * 500) + ':' + Math.round(p.lon * 330);
+function logPosition(p) {
+  if (!S.settings.learn) return;
+  const last = S.log[S.log.length - 1];
+  if (last && Date.now() - last.t < 10 * 60000 && dist(last, p) < 300) return;
+  S.log.push({ lat: +p.lat.toFixed(5), lon: +p.lon.toFixed(5), t: Date.now() });
+  if (S.log.length > 3000) S.log.splice(0, S.log.length - 3000);
+  save('log', S.log);
+}
+function frequentCells() {
+  const m = new Map();
+  for (const e of S.log) {
+    const k = cell(e); let c = m.get(k);
+    if (!c) m.set(k, c = { k, days: new Set(), n: 0, lat: 0, lon: 0, night: 0, work: 0 });
+    const d = new Date(e.t); c.days.add(d.toDateString()); c.n++; c.lat += e.lat; c.lon += e.lon;
+    const h = d.getHours(), wd = d.getDay() % 6 !== 0;
+    if (h >= 21 || h < 7) c.night++; else if (wd && h >= 8 && h < 18) c.work++;
+  }
+  return [...m.values()].map(c => ({ ...c, lat: c.lat / c.n, lon: c.lon / c.n, dayCount: c.days.size }))
+    .filter(c => c.dayCount >= 3 && !S.dismissed.includes(c.k) && !S.places.some(p => dist(p, c) < 300))
+    .sort((a, b) => b.dayCount - a.dayCount);
+}
+function suggestName(c) {
+  const used = new Set(S.places.map(p => p.name.toLowerCase()));
+  if (c.night / c.n > .45 && !used.has('home')) return 'Home';
+  if (c.work / c.n > .45 && !used.has('work')) return 'Work';
+  return '';
+}
+function guessPlace() {
+  if (!S.places.length) return null;
+  const now = new Date(), wd = now.getDay() % 6 !== 0, nowMin = now.getHours() * 60 + now.getMinutes();
+  let best = null;
+  for (const p of S.places) {
+    if (S.me && dist(S.me, p) < 400) continue;
+    const days = new Set();
+    for (const e of S.log) {
+      const d = new Date(e.t); if ((d.getDay() % 6 !== 0) !== wd) continue;
+      const diff = d.getHours() * 60 + d.getMinutes() - nowMin;
+      if (diff >= 10 && diff <= 150 && dist(e, p) < 300) days.add(d.toDateString());
+    }
+    if (days.size >= 2 && (!best || days.size > best.n)) best = { p, n: days.size };
+  }
+  return best?.p || null;
+}
+
+/* ---------- map ---------- */
+const dark = matchMedia('(prefers-color-scheme: dark)');
+const map = L.map('map', { zoomControl: false, tapHold: true }).setView([LUX.lat, LUX.lon], 14);
+let tiles;
+function setTiles() {
+  if (tiles) map.removeLayer(tiles);
+  tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, className: dark.matches ? 'darktiles' : '',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · data mobiliteit.lu (unofficial)',
+  }).addTo(map);
+}
+setTiles(); dark.addEventListener?.('change', setTiles);
+map.attributionControl.setPrefix(false);
+map.createPane('vehicles').style.zIndex = 640;
+
+const stopLayer = L.layerGroup().addTo(map);
+const placeLayer = L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup().addTo(map);
+const vehLayer = L.layerGroup().addTo(map);
+let meMarker = null;
+
+const icon = (cls, html = '', size = 14) => L.divIcon({ className: '', html: `<div class="${cls}">${html}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+const vehIcon = v => L.divIcon({ className: '', html: `<div class="veh ${v.kind}${v.sel ? ' sel' : ''}" style="background:${esc(v.color)};color:${esc(v.fg)}">${esc(v.line)}</div>`, iconSize: [34, 22], iconAnchor: [17, 11] });
+
+function drawMe() {
+  if (!S.me) return;
+  if (!meMarker) meMarker = L.marker([S.me.lat, S.me.lon], { icon: icon('me', '', 20), interactive: false, zIndexOffset: 1000 }).addTo(map);
+  else meMarker.setLatLng([S.me.lat, S.me.lon]);
+}
+function drawPlaces() {
+  placeLayer.clearLayers();
+  for (const p of S.places) L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: `<div class="placem"><span>${esc(p.sym)}</span></div>`, iconSize: [34, 34], iconAnchor: [4, 34] }), zIndexOffset: 500 }).on('click', () => openPlace(p)).addTo(placeLayer);
+}
+function drawStops() {
+  stopLayer.clearLayers();
+  if (S.view.type === 'trip' || S.view.type === 'conn' || map.getZoom() < 15) return;
+  const b = map.getBounds().pad(.1), sel = S.view.type === 'stop' ? S.view.stop.id : null;
+  for (const s of S.stopCache.values()) {
+    if (!b.contains([s.lat, s.lon])) continue;
+    L.marker([s.lat, s.lon], { icon: icon('stopm' + (s.id === sel ? ' sel' : ''), '', s.id === sel ? 20 : 14), zIndexOffset: s.id === sel ? 400 : 0, title: s.name }).on('click', () => openStop(s)).addTo(stopLayer);
+  }
+}
+
+/* live vehicles: refreshed every 10 s, markers glide to their new position */
+const vehicles = new Map(); // jid -> {marker, from, to, t0, data}
+function setVehicles(list) {
+  const seen = new Set(), now = performance.now();
+  const selJid = S.view.type === 'trip' ? S.view.jid : null;
+  for (const v of list) {
+    seen.add(v.jid); v.sel = v.jid === selJid;
+    let e = vehicles.get(v.jid);
+    if (!e) {
+      const m = L.marker([v.pos.lat, v.pos.lon], { icon: vehIcon(v), pane: 'vehicles', zIndexOffset: v.sel ? 1000 : 0 }).on('click', () => openTrip({ jid: v.jid, line: v.line, color: v.color, fg: v.fg, kind: v.kind, direction: v.direction }));
+      m.addTo(vehLayer);
+      vehicles.set(v.jid, e = { marker: m, from: v.pos, to: v.pos, t0: now, data: v });
+    } else {
+      const cur = e.marker.getLatLng();
+      e.from = { lat: cur.lat, lon: cur.lng }; e.to = v.pos; e.t0 = now;
+      if (e.data.sel !== v.sel || e.data.line !== v.line) e.marker.setIcon(vehIcon(v));
+      e.data = v;
+    }
+  }
+  for (const [jid, e] of vehicles) if (!seen.has(jid)) { vehLayer.removeLayer(e.marker); vehicles.delete(jid); }
+}
+function tick() {
+  const now = performance.now();
+  for (const e of vehicles.values()) {
+    const f = Math.min(1, (now - e.t0) / 9500);
+    if (f >= 1 && e.done) continue;
+    e.done = f >= 1;
+    e.marker.setLatLng([e.from.lat + (e.to.lat - e.from.lat) * f, e.from.lon + (e.to.lon - e.from.lon) * f]);
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+let radarBusy = false;
+async function refreshVehicles() {
+  if (document.hidden || radarBusy) return;
+  if (S.view.type === 'trip') { // only the selected vehicle
+    const t = S.view.trip; if (t?.pos) setVehicles([{ jid: t.jid, line: t.line, color: t.color, fg: t.fg, kind: t.kind, direction: t.direction, pos: t.pos }]);
+    else setVehicles([]);
+    return;
+  }
+  if (!S.settings.live || map.getZoom() < 13 || S.view.type === 'conn' || S.view.type === 'place') { setVehicles([]); return; }
+  radarBusy = true;
+  try { setVehicles(await API.radar(map.getBounds().pad(.15), map.getZoom() >= 15 ? 120 : 250)); } catch {}
+  radarBusy = false;
+}
+
+let moveT;
+map.on('moveend', () => {
+  clearTimeout(moveT);
+  moveT = setTimeout(async () => {
+    drawStops(); refreshVehicles();
+    if (map.getZoom() < 15 || S.view.type === 'trip' || S.view.type === 'conn') return;
+    const c = map.getCenter(), ne = map.getBounds().getNorthEast();
+    const r = Math.min(1500, Math.round(dist({ lat: c.lat, lon: c.lng }, { lat: ne.lat, lon: ne.lng })));
+    try { await API.nearby({ lat: c.lat, lon: c.lng }, r, 60); drawStops(); } catch {}
+  }, 400);
+});
+map.on('zoomend', () => $('#map').classList.toggle('zlo', map.getZoom() < 15));
+map.on('dragstart', () => { S.follow = false; $('#locateBtn').classList.add('off'); });
+map.on('contextmenu', e => placeDialog({ lat: e.latlng.lat, lon: e.latlng.lng, name: '' }, true));
+function fit(points, maxZoom = 17) {
+  if (!points.length) return;
+  map.fitBounds(L.latLngBounds(points.map(p => Array.isArray(p) ? p : [p.lat, p.lon])), { paddingTopLeft: [30, 140], paddingBottomRight: [30, sheetHeight() + 30], maxZoom });
+}
+
+/* ---------- geolocation ---------- */
+function startGeo() {
+  if (!navigator.geolocation) { S.geoErr = 'not supported'; loadNear(); return; }
+  let first = true;
+  navigator.geolocation.watchPosition(pos => {
+    S.me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy };
+    drawMe(); logPosition(S.me);
+    if (first) { first = false; map.setView([S.me.lat, S.me.lon], 16); }
+    else if (S.follow && S.view.type === 'near') map.panTo([S.me.lat, S.me.lon]);
+    if (!S.nearAt || dist(S.nearAt, S.me) > 150) loadNear();
+  }, err => { if (first) { first = false; S.geoErr = err.message || 'unavailable'; loadNear(); } },
+  { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+  setTimeout(() => { if (!S.nearAt && !S.me) { S.geoErr = S.geoErr || 'no fix yet'; loadNear(); } }, 8000);
+}
+
+/* ---------- loading ---------- */
+let loading = false;
+const here = () => S.me || S.nearAt || (() => { const m = map.getCenter(); return { lat: m.lat, lon: m.lng }; })();
+async function loadNear() {
+  if (loading) return; loading = true;
+  const c = S.me || here();
+  try {
+    const stops = await API.nearby(c, 1000, 15);
+    stops.forEach(s => s.dist = dist(c, s)); stops.sort((a, b) => a.dist - b.dist);
+    let pick = stops.filter(s => s.dist <= 600).slice(0, 4);
+    if (pick.length < 2) pick = stops.slice(0, 2);
+    const boards = await Promise.allSettled(pick.map(s => API.board(s)));
+    const ok = boards.filter(b => b.status === 'fulfilled');
+    if (!ok.length && boards.length) throw boards[0].reason;
+    S.nearStops = pick; S.deps = ok.flatMap(b => b.value); S.depsAt = Date.now(); S.nearAt = c; S.err = null;
+    drawStops();
+    loadGuess();
+  } catch (e) { S.err = e.message || String(e); }
+  loading = false; render();
+}
+async function loadGuess() { // route to the place you're probably heading to, to tag matching departures
+  const g = guessPlace();
+  if (!g) { S.guess = null; S.guessRoutes = null; return; }
+  if (S.guess === g && S.guessRoutes && Date.now() - S.guessRoutes.at < 60000) return;
+  try { const cons = await API.route(here(), g, 4); S.guess = g; S.guessRoutes = { at: Date.now(), cons }; render(); } catch { }
+}
+async function loadStop(stop) {
+  try {
+    const deps = await API.board(stop, 180, 40);
+    if (S.view.type === 'stop' && S.view.stop.id === stop.id) { S.view.deps = deps; S.view.err = null; render(); }
+  } catch (e) { if (S.view.type === 'stop') { S.view.err = e.message; render(); } }
+}
+
+/* ---------- rows ---------- */
+function rows(deps, dedupe = true) {
+  const now = Date.now();
+  const live = deps.filter(d => d.when.getTime() > now - 60000).sort((a, b) => a.when - b.when);
+  if (!dedupe) return live.map(d => ({ d, next: [] }));
+  const g = new Map();
+  for (const d of live) { const k = d.line + '|' + d.direction; (g.get(k) || g.set(k, []).get(k)).push(d); }
+  return [...g.values()].map(list => {
+    const nearest = list.reduce((a, b) => (b.stop.dist ?? 0) < (a.stop.dist ?? 0) ? b : a).stop.id;
+    const mine = list.filter(d => d.stop.id === nearest);
+    return { d: mine[0], next: mine.slice(1, 3) };
+  }).sort((a, b) => a.d.when - b.d.when);
+}
+function whenHTML(d) {
+  const m = minsTo(d.when);
+  const big = d.cancelled ? '<b class="now">×</b>' : m <= 0 ? '<b class="now">now</b>' : m < 60 ? `<b>${m}<small> min</small></b>` : `<b>${hhmm(d.when)}</b>`;
+  let sub;
+  if (d.cancelled) sub = '<small class="late">cancelled</small>';
+  else if (d.delay == null) sub = `<small>${hhmm(d.when)}</small>`;
+  else if (d.delay > 0) sub = `<small class="rt late">+${d.delay} · ${hhmm(d.when)}</small>`;
+  else sub = `<small class="rt">${d.delay < 0 ? d.delay + ' · ' : ''}${hhmm(d.when)}</small>`;
+  return big + sub;
+}
+const badge = d => `<span class="badge ${d.kind}" style="background:${esc(d.color)};color:${esc(d.fg)}">${esc(d.line)}</span>`;
+let rowData = [];
+function depRow({ d, next }, opts = {}) {
+  const i = rowData.push({ t: 'dep', d }) - 1;
+  const wm = !opts.noWalk && d.stop.dist != null ? walkMin(d.stop.dist) : null;
+  const tooLate = wm && minsTo(d.when) < wm - 1;
+  const g = S.guessRoutes?.cons.find(c => c.firstJid === d.jid);
+  const tag = g ? `→ ${esc(S.guess.name)} · ${hhmm(g.arr)}` : '';
+  const nextTxt = next.length ? ' · then ' + next.map(n => minsTo(n.when) < 60 ? minsTo(n.when) + "'" : hhmm(n.when)).join(', ') : '';
+  const where = opts.noWalk ? (d.platform ? 'Platform ' + esc(d.platform) : '') : `${esc(d.stop.name)}${wm ? ' · ' + wm + ' min walk' : ''}`;
+  return `<li><button class="dep${tooLate ? ' gone' : ''}" data-row="${i}">${badge(d)}
+    <span><div class="dir">${esc(d.direction)}</div><div class="sub">${where}${nextTxt}</div>${tag ? `<span class="to">${tag}</span>` : ''}</span>
+    <span class="when">${whenHTML(d)}</span></button></li>`;
+}
+function connRow(c) {
+  const i = rowData.push({ t: 'conn', c }) - 1;
+  const leave = c.legs[0].type === 'JNY' ? c.legs[0].dep : c.dep;
+  const m = minsTo(leave);
+  const chips = c.legs.map(l => l.type === 'JNY' ? badge(l) : l.walk > 30 ? `<span class="walk">${walkMin(l.walk)}′</span>` : '').filter(Boolean).join('<span class="arr">›</span>');
+  const pt = c.firstPT;
+  return `<li><button class="dep conn" data-row="${i}">
+    <span><div class="chips">${chips}</div>
+    <div class="sub">${hhmm(c.dep)} → ${hhmm(c.arr)} · ${Math.round((c.arr - c.dep) / 60000)} min${c.chg ? ' · ' + c.chg + ' change' + (c.chg > 1 ? 's' : '') : ' · direct'}</div>
+    ${pt ? `<div class="sub">${esc(pt.line)} from ${esc(pt.from.name)} ${hhmm(pt.dep)}${pt.delay > 0 ? ` <span class="lateTxt">+${pt.delay}</span>` : ''}</div>` : ''}</span>
+    <span class="when">${m <= 0 ? '<b class="now">now</b>' : m < 60 ? `<b>${m}<small> min</small></b>` : `<b>${hhmm(leave)}</b>`}<small>leave</small></span></button></li>`;
+}
+function errBanner(msg) {
+  return `<div class="banner"><b>Can't load live data.</b> ${esc(msg)}<br>The mobiliteit.lu endpoint may be down or may have changed.</div>`;
+}
+const back = '<button class="back" data-act="back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>';
+
+/* ---------- rendering ---------- */
+function render() {
+  rowData = [];
+  const v = S.view;
+  $('#sheetBody').innerHTML = v.type === 'near' ? renderNear() : v.type === 'stop' ? renderStop(v) : v.type === 'trip' ? renderTrip(v) : v.type === 'place' ? renderPlace(v) : v.type === 'conn' ? renderConn(v) : '';
+  renderChips();
+}
+function renderNear() {
+  const first = S.nearStops[0];
+  let h = `<div class="sh"><div class="grow"><h2>${S.me ? 'Near you' : 'Near map centre'}</h2>
+    <p>${first ? esc(first.name) + ' · ' + walkMin(first.dist) + ' min walk · ' : ''}${S.depsAt ? 'live · ' + hhmm(new Date(S.depsAt)) : 'loading…'}</p></div></div>`;
+  if (S.geoErr && !S.me) h += `<div class="banner">Location is off (${esc(S.geoErr)}). Showing the map centre — long-press the map to pick a spot.</div>`;
+  if (S.err) return h + errBanner(S.err);
+  const sug = S.me && frequentCells().find(c => dist(c, S.me) < 250);
+  if (sug) {
+    const nm = suggestName(sug);
+    h += `<div class="suggest"><p>You've been here on ${sug.dayCount} different days. Save it as a place?</p><div class="row">
+      ${nm ? `<button data-act="savecell" data-k="${sug.k}" data-n="${nm}">Save as ${nm}</button>` : ''}
+      <button data-act="savecell" data-k="${sug.k}" data-n="">${nm ? 'Other name…' : 'Save…'}</button>
+      <button class="ghost" data-act="nocell" data-k="${sug.k}">Not now</button></div></div>`;
+  }
+  if (!S.depsAt) return h + '<p class="empty">Finding stops near you…</p>';
+  if (S.guess && S.guessRoutes?.cons.length) {
+    h += `<div class="sec">Heading to ${esc(S.guess.name)}?</div><ul class="deps">${S.guessRoutes.cons.filter(c => c.arr > Date.now()).slice(0, 2).map(connRow).join('')}</ul><div class="sec">Everything nearby</div>`;
+  }
+  const all = rows(S.deps);
+  h += all.length ? `<ul class="deps">${all.map(r => depRow(r)).join('')}</ul>` : '<p class="empty">No departures in the next two hours.</p>';
+  if (!S.places.length) h += '<p class="hint">Long-press the map or tap “+ Place” to save Home, Work and other spots. Tap a place for the fastest way there.</p>';
+  return h;
+}
+function renderStop(v) {
+  const saved = S.places.find(p => p.stopId === v.stop.id);
+  let h = `<div class="sh">${back}<div class="grow"><h2>${esc(v.stop.name)}</h2><p>${S.me ? walkMin(dist(S.me, v.stop)) + ' min walk' : 'Stop'}</p></div>
+    ${saved ? '' : '<button class="star" data-act="savestop">+ Save</button>'}</div>`;
+  if (v.err) return h + errBanner(v.err);
+  if (!v.deps) return h + '<p class="empty">Loading departures…</p>';
+  const rs = rows(v.deps, false);
+  return h + (rs.length ? `<ul class="deps">${rs.map(r => depRow(r, { noWalk: true })).join('')}</ul>` : '<p class="empty">No departures in the next three hours.</p>');
+}
+function renderPlace(v) {
+  const p = v.place;
+  let h = `<div class="sh">${back}<div class="grow"><h2>${p.temp ? '' : 'To '}${esc(p.name)}</h2><p>${S.me ? (dist(S.me, p) / 1000).toFixed(1) + ' km away · ' : ''}${S.me ? 'from where you are' : 'from the map centre'}</p></div>
+    <button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>`;
+  if (v.err) return h + errBanner(v.err);
+  if (!v.cons) return h + '<p class="empty">Finding the best connections…</p>';
+  const cons = v.cons.filter(c => c.arr > Date.now());
+  h += cons.length ? `<ul class="deps">${cons.map(connRow).join('')}</ul>` : '<p class="empty">No connection found right now.</p>';
+  if (p.isStop) h += `<div class="acts" style="justify-content:flex-start"><button class="btn" data-act="placedeps">Departures from ${esc(p.name)}</button></div>`;
+  return h;
+}
+function renderConn(v) {
+  const c = v.conn;
+  let h = `<div class="sh">${back}<div class="grow"><h2>${hhmm(c.dep)} → ${hhmm(c.arr)}</h2><p>${Math.round((c.arr - c.dep) / 60000)} min · ${c.chg ? c.chg + ' change' + (c.chg > 1 ? 's' : '') : 'direct'}</p></div></div><ul class="legs">`;
+  for (const l of c.legs) {
+    if (l.type === 'JNY') {
+      const i = rowData.push({ t: 'leg', l }) - 1;
+      h += `<li class="jny"><button class="dep" data-row="${i}">${badge(l)}<span><div class="dir">${esc(l.direction)}</div>
+        <div class="sub">${hhmm(l.dep)} ${esc(l.from.name)}${l.platform ? ' · Pl. ' + esc(l.platform) : ''}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
+        <div class="sub">${hhmm(l.arr)} ${esc(l.to.name)}</div></span><span class="when"><small>live ›</small></span></button></li>`;
+    } else if (l.walk > 30) {
+      h += `<li class="walkleg">Walk ${walkMin(l.walk)} min · ${l.walk} m${l.to.name ? ' to ' + esc(l.to.name) : ''}</li>`;
+    }
+  }
+  return h + '</ul>';
+}
+function renderTrip(v) {
+  const t = v.trip, d = v.dep || {};
+  const head = t || d;
+  let h = `<div class="sh">${back}${head.line ? badge(head) : ''}<div class="grow"><h2 style="font-size:20px">${esc(head.direction || '')}</h2>
+    <p>${d.when ? `from ${esc(d.stop?.name || '')} · ${minsTo(d.when) <= 0 ? 'now' : 'in ' + minsTo(d.when) + ' min'} · ${hhmm(d.when)}${d.delay ? ` (${d.delay > 0 ? '+' : ''}${d.delay})` : ''}` : t?.pos ? 'live position on the map' : ''}</p></div></div>`;
+  if (v.err) return h + errBanner(v.err);
+  if (!t) return h + '<p class="empty">Loading route…</p>';
+  const now = Date.now();
+  const hereId = d.stop?.id;
+  const placeAt = new Map();
+  for (const p of S.places) { if (S.me && dist(S.me, p) < 400) continue; let best = null; t.stops.forEach((s, i) => { const m = dist(s, p); if (m < 600 && (!best || m < best.m)) best = { i, m }; }); if (best) placeAt.set(best.i, p); }
+  h += `<ul class="stops" style="--c:${esc(t.color)}">` + t.stops.map((s, i) => {
+    const tm = s.dep || s.arr, past = tm && tm.getTime() < now - 30000, p = placeAt.get(i);
+    const cls = s.id === hereId ? 'here' : past ? 'past' : p ? 'dest' : '';
+    return `<li class="${cls}"><span class="dot"></span><span>${esc(s.name)}${p ? `<span class="tag">${esc(p.name)}</span>` : ''}</span><span class="t">${tm ? hhmm(tm) : ''}${s.late > 0 ? `<span class="lateTxt"> +${Math.round(s.late)}</span>` : ''}</span></li>`;
+  }).join('') + '</ul>';
+  h += `<p class="hint">${t.pos ? 'Vehicle position updates every 10 s.' : 'No live position for this vehicle right now.'}</p>`;
+  return h;
+}
+function renderChips() {
+  const guess = S.view.type === 'near' ? S.guess : null;
+  const cur = S.view.type === 'place' ? S.view.place.id : null;
+  $('#places').innerHTML = S.places.map(p => `<button class="chip${p.id === cur ? ' on' : ''}${p === guess ? ' guess' : ''}" data-place="${esc(p.id)}"><span class="em">${esc(p.sym)}</span>${esc(p.name)}</button>`).join('')
+    + '<button class="chip add" data-act="addplace">+ Place</button>';
+}
+
+/* ---------- views ---------- */
+function setView(v) { S.view = v; routeLayer.clearLayers(); render(); drawStops(); refreshVehicles(); }
+function goNear() {
+  setView({ type: 'near' });
+  if (S.me) { S.follow = true; $('#locateBtn').classList.remove('off'); map.setView([S.me.lat, S.me.lon], Math.max(map.getZoom(), 16)); }
+}
+function openStop(stop) {
+  setView({ type: 'stop', stop, deps: null });
+  if (sheetIdx === 0) setSheet(1);
+  map.panTo([stop.lat, stop.lon]);
+  loadStop(stop);
+}
+async function openPlace(p) {
+  setView({ type: 'place', place: p, cons: null });
+  fit(S.me ? [S.me, p] : [p], 15);
+  try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { S.view.cons = cons; render(); } }
+  catch (e) { if (S.view.place === p) { S.view.err = e.code === 'H890' ? 'No connection found.' : e.message; render(); } }
+}
+function openConn(c, from) {
+  setView({ type: 'conn', conn: c, from });
+  const pts = [];
+  for (const l of c.legs) {
+    if (l.type === 'JNY') {
+      const ll = l.line_?.length ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
+      L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
+      pts.push(...ll);
+      for (const [s, t] of [[l.from, l.dep], [l.to, l.arr]]) L.circleMarker([s.lat, s.lon], { radius: 6, color: '#fff', weight: 3, fillColor: l.color, fillOpacity: 1 }).bindTooltip(`${esc(s.name)} · ${hhmm(t)}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: true }).addTo(routeLayer);
+    } else if (l.from.lat && l.to.lat) {
+      L.polyline([[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], { color: '#5b6a65', weight: 4, dashArray: '2 8' }).addTo(routeLayer);
+      pts.push([l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
+    }
+  }
+  fit(pts, 16);
+}
+async function openTrip(dep, from) {
+  const jid = dep.jid;
+  setView({ type: 'trip', jid, dep: dep.when ? dep : null, trip: null, from: from || (S.view.type === 'stop' || S.view.type === 'conn' ? S.view : null) });
+  await loadTrip(true);
+}
+async function loadTrip(first) {
+  const v = S.view; if (v.type !== 'trip') return;
+  try {
+    const t = await API.trip(v.jid);
+    if (S.view !== v) return;
+    v.trip = t; v.err = null;
+    if (first) drawTrip(t, v.dep?.stop?.id);
+    render(); refreshVehicles();
+    if (first) { const n = document.querySelector('.stops .here') || [...document.querySelectorAll('.stops li:not(.past)')][0]; n?.scrollIntoView({ block: 'start' }); }
+  } catch (e) { if (S.view === v) { v.err = e.message; render(); } }
+}
+function drawTrip(t, hereId) {
+  routeLayer.clearLayers();
+  const ll = t.geo.length ? t.geo : t.stops.map(s => [s.lat, s.lon]);
+  L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
+  L.polyline(ll, { color: t.color, weight: 6 }).addTo(routeLayer);
+  const now = Date.now();
+  t.stops.forEach(s => {
+    const isHere = s.id === hereId, tm = s.dep || s.arr, past = tm && tm < now;
+    const m = L.circleMarker([s.lat, s.lon], { radius: isHere ? 8 : 4.5, color: isHere ? '#fff' : t.color, weight: isHere ? 3 : 2, fillColor: isHere ? t.color : '#fff', fillOpacity: 1, opacity: past ? .5 : 1 }).addTo(routeLayer);
+    m.bindTooltip(`${esc(s.name)}${tm ? ' · ' + hhmm(tm) : ''}`, { className: 'lbl', direction: 'top', offset: [0, -6], permanent: isHere });
+  });
+  // frame: vehicle + upcoming part of the route
+  const pts = t.stops.filter(s => !(s.dep || s.arr) || (s.dep || s.arr) > now - 120000).map(s => [s.lat, s.lon]);
+  if (t.pos) pts.push([t.pos.lat, t.pos.lon]);
+  fit(pts.length > 1 ? pts : ll, 16);
+}
+
+/* ---------- places ---------- */
+const SYMS = ['⌂', '★', '♥', '⚑', '✚', '♪', '☕', '✎', 'A', 'B'];
+const symFor = name => /^home|^heem|^maison|^zuhause/i.test(name) ? '⌂' : (name.trim()[0] || '★').toUpperCase();
+function placeDialog(p, fromMap) {
+  const editing = !!p.id && S.places.includes(p);
+  let sym = p.sym || '';
+  const dlg = $('#dialog'), c = $('#dlgContent');
+  c.innerHTML = `<h3 id="dlgTitle">${editing ? 'Edit place' : 'Save place'}</h3>
+    <label for="pname">Name</label><input id="pname" type="text" value="${esc(p.name || '')}" placeholder="Home, Work, Gym…" maxlength="24">
+    <div class="emojis" style="margin-top:10px">${['Home', 'Work', 'School', 'Gym', 'Parents'].map(n => `<button type="button" class="btn" style="height:36px" data-quick="${n}">${n}</button>`).join('')}</div>
+    <label>Marker</label><div class="emojis">${SYMS.map(s => `<button type="button" data-sym="${esc(s)}">${esc(s)}</button>`).join('')}</div>
+    <div class="acts">${editing ? '<button class="btn warn" data-d="del">Delete</button>' : ''}
+      ${fromMap ? '<button class="btn" data-d="go">Route there</button>' : ''}
+      <button class="btn" data-d="cancel">Cancel</button><button class="btn pri" data-d="ok">Save</button></div>`;
+  dlg.hidden = false;
+  const nameEl = $('#pname');
+  const mark = () => c.querySelectorAll('[data-sym]').forEach(b => b.classList.toggle('on', b.dataset.sym === (sym || symFor(nameEl.value))));
+  mark(); nameEl.addEventListener('input', mark);
+  if (!fromMap) setTimeout(() => nameEl.focus(), 50);
+  const close = () => { dlg.hidden = true; c.onclick = null; };
+  c.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.quick) { nameEl.value = b.dataset.quick; mark(); return; }
+    if (b.dataset.sym) { sym = b.dataset.sym; mark(); return; }
+    const a = b.dataset.d;
+    if (a === 'cancel') return close();
+    if (a === 'go') { close(); openPlace({ id: 'tmp', temp: true, name: 'Dropped pin', lat: p.lat, lon: p.lon, sym: '•' }); return; }
+    if (a === 'del') { S.places = S.places.filter(x => x !== p); save('places', S.places); close(); drawPlaces(); goNear(); toast('Place removed'); return; }
+    if (a === 'ok') {
+      const name = nameEl.value.trim(); if (!name) { nameEl.focus(); return; }
+      let np = p;
+      if (editing) Object.assign(p, { name, sym: sym || symFor(name) });
+      else { np = { id: uid(), name, sym: sym || symFor(name), lat: +p.lat.toFixed(6), lon: +p.lon.toFixed(6) }; if (p.stopId) np.stopId = p.stopId; S.places.push(np); }
+      save('places', S.places); close(); drawPlaces(); render(); toast(`Saved “${name}”`);
+      if (S.view.type === 'place' && S.view.place.temp) openPlace(np);
+    }
+  };
+}
+
+/* ---------- settings ---------- */
+function settingsDialog() {
+  const dlg = $('#dialog'), c = $('#dlgContent'), freq = frequentCells();
+  c.innerHTML = `<h3 id="dlgTitle">Settings</h3>
+    <div class="toggle"><span>Show live vehicles on the map</span><input type="checkbox" id="live" ${S.settings.live ? 'checked' : ''}></div>
+    <div class="toggle"><span>Learn places I go to often</span><input type="checkbox" id="learn" ${S.settings.learn ? 'checked' : ''}></div>
+    <p>${S.log.length} location points kept on this device only.</p>
+    ${freq.length ? '<label>Places you visit often</label>' + freq.slice(0, 5).map(f => `<div class="toggle"><span>${f.dayCount} days · ${f.lat.toFixed(4)}, ${f.lon.toFixed(4)}</span><button class="btn" style="height:36px" data-k="${f.k}">Save</button></div>`).join('') : ''}
+    <p style="margin-top:14px">Live data comes from the endpoint the mobiliteit.lu web app uses. It's unofficial and may stop working.</p>
+    <div class="acts"><button class="btn warn" data-d="clear">Clear history</button><button class="btn pri" data-d="ok">Done</button></div>`;
+  dlg.hidden = false;
+  c.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.k) { saveCell(b.dataset.k, ''); return; }
+    if (b.dataset.d === 'clear') { S.log = []; S.dismissed = []; save('log', []); save('dismissed', []); toast('Location history cleared'); settingsDialog(); return; }
+    if (b.dataset.d === 'ok') {
+      S.settings.live = $('#live').checked; S.settings.learn = $('#learn').checked;
+      save('settings', S.settings); dlg.hidden = true; c.onclick = null; refreshVehicles();
+    }
+  };
+}
+function saveCell(k, name) { const c = frequentCells().find(f => f.k === k); if (c) placeDialog({ lat: c.lat, lon: c.lon, name: name || suggestName(c) }, false); }
+
+/* ---------- search (stops, addresses, places — from mobiliteit.lu) ---------- */
+$('#searchForm').addEventListener('submit', e => { e.preventDefault(); doSearch(); });
+let searchT;
+$('#q').addEventListener('input', () => { clearTimeout(searchT); if (!$('#q').value.trim()) { $('#results').hidden = true; return; } searchT = setTimeout(doSearch, 350); });
+async function doSearch() {
+  const q = $('#q').value.trim(), ul = $('#results');
+  if (q.length < 2) return;
+  ul.hidden = false;
+  try {
+    const res = await API.search(q);
+    if ($('#q').value.trim() !== q) return;
+    if (!res.length) { ul.innerHTML = '<li class="empty">Nothing found</li>'; return; }
+    ul.innerHTML = res.map((x, i) => `<li><button data-r="${i}">${esc(x.name)}<small>${x.isStop ? 'Stop' : 'Place'}${S.me ? ' · ' + (dist(S.me, x) / 1000).toFixed(1) + ' km' : ''}</small></button></li>`).join('');
+    ul.onclick = ev => {
+      const b = ev.target.closest('[data-r]'); if (!b) return;
+      const x = res[+b.dataset.r]; ul.hidden = true; $('#q').value = ''; $('#q').blur();
+      openPlace({ id: 'tmp', temp: true, name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, sym: '•', isStop: x.isStop, stopRef: x });
+    };
+  } catch { ul.innerHTML = '<li class="empty">Search unavailable</li>'; }
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.row != null) {
+    const r = rowData[+b.dataset.row]; if (!r) return;
+    if (r.t === 'dep') openTrip(r.d);
+    else if (r.t === 'conn') openConn(r.c, S.view);
+    else if (r.t === 'leg') openTrip({ jid: r.l.jid, line: r.l.line, color: r.l.color, fg: r.l.fg, kind: r.l.kind, direction: r.l.direction });
+    return;
+  }
+  if (b.dataset.place) { const p = S.places.find(x => x.id === b.dataset.place); if (S.view.type === 'place' && S.view.place === p) goNear(); else openPlace(p); return; }
+  switch (b.dataset.act) {
+    case 'back': {
+      const f = S.view.from;
+      if (f && f.type === 'stop') { setView(f); map.panTo([f.stop.lat, f.stop.lon]); }
+      else if (f && f.type === 'conn') openConn(f.conn, f.from);
+      else if (f && f.type === 'place') { setView(f); fit(S.me ? [S.me, f.place] : [f.place], 15); }
+      else if (f && f.type === 'near') goNear();
+      else goNear();
+      break;
+    }
+    case 'settings': settingsDialog(); break;
+    case 'addplace': { const c = here(); toast('Tip: long-press anywhere on the map to save that spot'); placeDialog({ lat: c.lat, lon: c.lon, name: '' }, false); break; }
+    case 'savestop': placeDialog({ lat: S.view.stop.lat, lon: S.view.stop.lon, name: S.view.stop.name.split(',').pop().trim(), stopId: S.view.stop.id }, false); break;
+    case 'saveplace': placeDialog({ ...S.view.place, id: null, temp: false }, false); break;
+    case 'editplace': placeDialog(S.view.place, false); break;
+    case 'placedeps': openStop(S.view.place.stopRef); break;
+    case 'savecell': saveCell(b.dataset.k, b.dataset.n); break;
+    case 'nocell': S.dismissed.push(b.dataset.k); save('dismissed', S.dismissed); render(); break;
+  }
+});
+$('#settingsBtn').addEventListener('click', settingsDialog);
+$('#locateBtn').addEventListener('click', () => { if (!S.me) { toast('Waiting for your location…'); return; } goNear(); if (!S.nearAt || dist(S.nearAt, S.me) > 100) loadNear(); });
+$('#dialog').addEventListener('click', e => { if (e.target.id === 'dialog') $('#dialog').hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#dialog').hidden) $('#dialog').hidden = true; else if (S.view.type !== 'near') goNear(); } });
+
+/* ---------- bottom sheet ---------- */
+let sheetIdx = 1;
+const snaps = () => [170, Math.round(innerHeight * .46), Math.max(300, innerHeight - 150)];
+const sheetHeight = () => snaps()[sheetIdx];
+function setSheet(i) { sheetIdx = i; document.documentElement.style.setProperty('--sheet-h', snaps()[i] + 'px'); }
+{
+  const g = $('#grab'), sh = $('#sheet'); let y0 = null, h0, moved;
+  g.addEventListener('pointerdown', e => { y0 = e.clientY; h0 = sh.getBoundingClientRect().height; moved = false; g.setPointerCapture(e.pointerId); sh.classList.add('drag'); });
+  g.addEventListener('pointermove', e => { if (y0 == null) return; const dy = e.clientY - y0; if (Math.abs(dy) > 4) moved = true; document.documentElement.style.setProperty('--sheet-h', Math.max(120, Math.min(innerHeight - 100, h0 - dy)) + 'px'); });
+  g.addEventListener('pointerup', () => {
+    sh.classList.remove('drag'); const h = sh.getBoundingClientRect().height; y0 = null;
+    if (!moved) { setSheet(sheetIdx === 2 ? 1 : sheetIdx + 1); return; }
+    const s = snaps(); let best = 0; s.forEach((v, i) => { if (Math.abs(v - h) < Math.abs(s[best] - h)) best = i; }); setSheet(best);
+  });
+  addEventListener('resize', () => setSheet(sheetIdx));
+  setSheet(1);
+}
+
+/* ---------- refresh loops ---------- */
+setInterval(() => { if (!document.hidden && $('#dialog').hidden) render(); }, 15000);
+setInterval(refreshVehicles, 10000);
+setInterval(() => { if (!document.hidden && S.view.type === 'trip') loadTrip(false); }, 10000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (S.view.type === 'near') loadNear();
+  else if (S.view.type === 'stop') loadStop(S.view.stop);
+}, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (Date.now() - S.depsAt > 30000) loadNear(); refreshVehicles(); } });
+
+/* ---------- start ---------- */
+drawPlaces(); render(); startGeo();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}

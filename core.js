@@ -202,7 +202,7 @@ async function refreshVehicles() {
     if (v.type === 'stop' && v.lines?.length) { // the shown lines' vehicles in their colours, the rest greyed out
       const used = new Set(), mineL = shownLines(v);
       const match = x => mineL.find(l => !used.has(l) && (l.jid === x.jid || (l.line === x.line && l.direction === x.direction && (!l.pos || dist(l.pos, x.pos) < 1500))));
-      list = list.map(x => { const l = match(x); if (!l) return { ...x, dim: true }; used.add(l); return { ...x, color: l.color, fg: '#fff', mine: true, eta: etaTxt(l) }; });
+      list = list.map(x => { const l = match(x); if (!l) return v.tram && x.kind === 'tram' ? { ...x, color: TRAM_ORANGE, fg: '#fff', mine: true } : { ...x, dim: true }; used.add(l); return { ...x, color: l.color, fg: '#fff', mine: true, eta: etaTxt(l) }; });
       let moved = false;
       for (const l of used) { const x = list.find(y => y.mine && y.line === l.line && y.direction === l.direction); if (x && l.path && (!l.pos || dist(l.pos, x.pos) > 25)) { placeVehicle(l, x.pos); moved = true; } }
       if (moved && v.mode !== 'route' && S.view === v) drawStopLines(v); // the solid stretch shrinks as the bus approaches

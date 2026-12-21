@@ -251,7 +251,54 @@ function stopArrows(ll, stops, color, { faded = false, skip = [] } = {}) {
 
 const shownLines = v => (v.lines || []).filter(l => v.show?.has(lineKey(l)));
 
+/* --- tram stops: the tram is one line per direction, so draw exactly that — no per-trip lines, no lanes.
+   Orange where every tram runs, yellow on the stretch only some trams serve (e.g. to Findel or Stadion). */
+const TRAM_PART = '#ffc400';
+async function loadTram(v) {
+  const trams = v.deps.filter(d => d.kind === 'tram' && !d.cancelled && d.when > Date.now() - 60000).slice(0, 14);
+  const trips = (await Promise.all(trams.map(d => API.trip(d.jid).then(t => ({ d, t })).catch(() => null)))).filter(Boolean);
+  const dirs = new Map(); // grouped by the next stop after this one = direction of travel
+  for (const x of trips) {
+    const i = x.t.stops.findIndex(s => s.id === v.stop.id || s.name === v.stop.name);
+    const prev = x.t.stops[i - 1]?.name || '', next = x.t.stops[i + 1]?.name || '';
+    const key = next || '<' + prev; (dirs.get(key) || dirs.set(key, []).get(key)).push(x);
+  }
+  v.tramDirs = [...dirs.values()].map(g => {
+    const base = g.reduce((a, b) => (cumOf(b.t.geo).at(-1) > cumOf(a.t.geo).at(-1) ? b : a)).t;
+    const geo = despur(base.geo.length > 1 ? base.geo : base.stops.map(s => [s.lat, s.lon]), base.stops), cum = cumOf(geo);
+    const at = s => cum[nearIx(geo, s)];
+    const lo = Math.max(...g.map(x => at(x.t.stops[0]))), hi = Math.min(...g.map(x => at(x.t.stops.at(-1))));
+    return { geo, cum, stops: base.stops, lo: Math.min(lo, hi), hi: Math.max(lo, hi) };
+  });
+  v.tramPartial = v.tramDirs.some(t => t.lo > 30 || t.hi < t.cum.at(-1) - 30);
+  // the next trams' vehicles, for live positions and ETAs
+  v.lines = trams.map(d => ({ jid: d.jid, line: d.line, kind: 'tram', direction: d.direction, when: d.when, color: TRAM_ORANGE, pos: trips.find(x => x.d === d)?.t.pos }));
+  v.show = new Set(v.lines.map(lineKey));
+}
+function drawTram(v) {
+  routeLayer.clearLayers();
+  const ds = (v.tramDirs || []).map(t => {
+    const D = densify(t.geo, 10), cd = cumOf(D);
+    return { t, ll: offsetLine(D, 3), a: ixAt(cd, t.lo), z: ixAt(cd, t.hi) }; // its own side of the track, right of travel
+  });
+  for (const d of ds) L.polyline(d.ll, { color: '#fff', weight: 8, opacity: .85, interactive: false }).addTo(routeLayer);
+  for (const d of ds) L.polyline(d.ll, { color: TRAM_ORANGE, weight: 5, interactive: false }).addTo(routeLayer);
+  // the stretches only some trams serve go on top, so the other direction can't hide them
+  for (const d of ds) for (const seg of [d.ll.slice(0, d.a + 1), d.ll.slice(d.z)]) if (seg.length > 1) L.polyline(seg, { color: TRAM_PART, weight: 5, interactive: false }).addTo(routeLayer);
+  for (const d of ds) stopArrows(d.ll, d.t.stops, TRAM_ORANGE, { skip: [v.stop] });
+}
+
 async function loadStopLines(v) {
+  if (v.tram !== false && v.deps?.length && v.deps.every(d => d.kind === 'tram')) {
+    if (v.linesBusy || (v.linesAt && Date.now() - v.linesAt < 20000)) return;
+    v.linesBusy = true;
+    try { await loadTram(v); v.tram = true; } finally { v.linesBusy = false; }
+    if (S.view !== v) return;
+    v.linesAt = Date.now();
+    if (v.mode !== 'route') drawTram(v);
+    render(); refreshVehicles();
+    return;
+  }
   if (v.linesBusy || (v.linesAt && Date.now() - v.linesAt < 20000)) return;
   v.linesBusy = true;
   const soon = Date.now() + 90 * 60000, seen = new Map();
@@ -298,6 +345,7 @@ function corridorLanes(lls, side = lls.map((_, i) => i)) {
 /* --- drawing --- */
 function lbl(at, html) { L.marker(at, { icon: L.divIcon({ className: '', html, iconSize: [0, 0] }), interactive: false, zIndexOffset: 500 }).addTo(routeLayer); }
 function drawStopLines(v) {
+  if (v.tram) return drawTram(v);
   routeLayer.clearLayers();
   const picked = shownLines(v).filter(l => l.path?.length > 1);
   if (!picked.length) return;

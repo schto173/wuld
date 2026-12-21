@@ -127,7 +127,9 @@ function renderStop(v) {
   }
 
   // board: what is coming up and where it goes
-  if (v.lines?.length) {
+  if (v.tram) {
+    h += `<div class="tramlegend"><span class="tl full"></span>Every tram${v.tramPartial ? '<span class="tl part"></span>Only some trams go this far' : ''}</div>`;
+  } else if (v.lines?.length) {
     v.show = v.show || new Set();
     h += `<div class="sec">Next lines here — tap to show or hide on the map</div><div class="linechips">${v.lines.map(l => {
       const k = l.line + '|' + l.direction, on = v.show.has(k);

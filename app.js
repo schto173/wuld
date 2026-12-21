@@ -21,6 +21,8 @@ function dist(a, b) {
 }
 const walkMin = m => Math.max(1, Math.ceil(m * 1.3 / 80));
 const minsTo = d => Math.round((d - Date.now()) / 60000);
+let busyN = 0;
+function setBusy(d) { busyN = Math.max(0, busyN + d); const el = document.getElementById('busy'); if (el) el.hidden = busyN === 0; }
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 2600); }
 
@@ -130,10 +132,10 @@ const API = {
     const r = await hci('LocMatch', { input: { loc: { type: 'ALL', name: q + '?' }, maxLoc: 8, field: 'S' } });
     return (r.match?.locL || []).map(parseLoc);
   },
-  async route(from, to, n = 4) {
-    const now = new Date();
+  async route(from, to, n = 4, opt = {}) {
+    const when = opt.when || new Date(), frwd = !opt.arrive;
     const loc = p => p.lid ? { type: 'S', lid: p.lid } : { type: 'C', crd: toCrd(p), name: p.name || 'Location' };
-    const r = await hci('TripSearch', { getPasslist: false, maxChg: -1, minChgTime: 0, depLocL: [loc(from)], arrLocL: [loc(to)], getPolyline: true, outDate: ymd(now), outTime: hms(now), numF: n, outFrwd: true, getPT: true, getIV: false, ushrp: true });
+    const r = await hci('TripSearch', { getPasslist: false, maxChg: -1, minChgTime: 0, depLocL: [loc(from)], arrLocL: [loc(to)], getPolyline: true, outDate: ymd(when), outTime: hms(when), numF: n, outFrwd: frwd, getPT: true, getIV: false, ushrp: true });
     const c = r.common;
     return (r.outConL || []).map(con => {
       const legs = (con.secL || []).map(s => {
@@ -696,10 +698,13 @@ function renderStop(v) {
   const rs = rows(v.deps, false).map(r => v.colorOf?.has(r.d.line) ? { ...r, d: { ...r.d, color: v.colorOf.get(r.d.line), fg: '#fff' } } : r); // same colours as on the map
   return h + (rs.length ? `<ul class="deps">${rs.map(r => depRow(r, { noWalk: true })).join('')}</ul>` : '<p class="empty">No departures in the next three hours.</p>');
 }
+function planBar(v) {
+  return `<button class="planbar" data-act="plan"><svg viewBox="0 0 24 24"><path d="M12 2v6M12 2l3 3M12 2 9 5"/><circle cx="12" cy="15" r="6"/><path d="M12 12v3l2 1"/></svg><span><b>${planLabel(v)}</b><small>tap to change start or time</small></span><span class="chev">›</span></button>`;
+}
 function renderPlace(v) {
   const p = v.place;
-  let h = `<div class="sh">${back}<div class="grow"><h2>${p.temp ? '' : 'To '}${esc(p.name)}</h2><p>${S.me ? (dist(S.me, p) / 1000).toFixed(1) + ' km away · ' : ''}${S.me ? 'from where you are' : 'from the map centre'}</p></div>
-    <button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>`;
+  let h = `<div class="sh">${back}<div class="grow"><h2>${p.temp ? '' : 'To '}${esc(p.name)}</h2><p>${S.me ? (dist(originPt(v), p) / 1000).toFixed(1) + ' km · ' : ''}${v.arrive ? 'arrive by ' + hhmm(v.when) : v.when ? 'leave ' + hhmm(v.when) : 'leaving now'}</p></div>
+    <button class="star" data-act="${p.temp ? 'saveplace' : 'editplace'}">${p.temp ? '+ Save' : 'Edit'}</button></div>` + planBar(v);
   if (v.err || v.cons?.length === 0) { // routing failed or found nothing (often: it's too close) → walking is the answer
     const w = walkOpt(p);
     if (w) return h + `<ul class="deps">${w}</ul><p class="hint">${v.walkOnly ? 'Close enough to walk. The route is on the map.' : "It's close: walking is the way."}</p>`;
@@ -764,19 +769,29 @@ function openStop(stop) {
   if (sheetIdx === 0) setSheet(1);
   map.panTo([stop.lat, stop.lon]);
   loadStop(stop);
-  if (far) API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; S.view.shown = c.find(x => x.arr > Date.now()); render(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } });
+  if (far) { setBusy(1); API.route(here(), stop, 3).then(c => { if (S.view.stop === stop) { S.view.cons = c; S.view.shown = c.find(x => x.arr > Date.now()); render(); } }).catch(() => { if (S.view.stop === stop) { S.view.cons = []; render(); } }).finally(() => setBusy(-1)); }
 }
-async function openPlace(p, cons) {
-  setView({ type: 'place', place: p, cons: cons?.length ? cons : null });
-  showBest();
-  if (walkMin(dist(here(), p)) <= 10) { // walkable: just show the walk
-    S.view.cons = []; S.view.walkOnly = true; render();
-    const from = here(), leg = { type: 'WALK', from: { name: '', lat: from.lat, lon: from.lon }, to: { name: p.name, lat: p.lat, lon: p.lon }, walk: Math.round(dist(from, p) * 1.3) };
+async function openPlace(p, cons, plan = {}) {
+  setView({ type: 'place', place: p, cons: cons?.length ? cons : null, origin: plan.origin || null, when: plan.when || null, arrive: !!plan.arrive });
+  routePlace();
+}
+const originPt = v => v.origin || here();
+async function routePlace() {
+  const v = S.view; if (v.type !== 'place') return;
+  const p = v.place, from = originPt(v), planned = !!(v.origin || v.when);
+  v.cons = null; v.err = null; v.walkOnly = false; render(); showBest();
+  if (!planned && walkMin(dist(from, p)) <= 10) { // walkable right now: just show the walk
+    v.cons = []; v.walkOnly = true; render();
+    const leg = { type: 'WALK', from: { name: '', lat: from.lat, lon: from.lon }, to: { name: p.name, lat: p.lat, lon: p.lon }, walk: Math.round(dist(from, p) * 1.3) };
     fit(drawConn({ legs: [leg] }, p).concat([[from.lat, from.lon]]), 17);
     return;
   }
-  try { const cons = await API.route(here(), p, 5); if (S.view.place === p) { const firstTime = !S.view.shown; S.view.cons = cons; render(); if (firstTime || !cons.includes(S.view.shown)) showBest(); } }
-  catch (e) { if (S.view.place === p) { S.view.err = e.message; S.view.offline = !navigator.onLine || /HTTP|fetch|network/i.test(e.message); render(); } }
+  setBusy(1);
+  try {
+    const cons = await API.route(from, p, 6, { when: v.when, arrive: v.arrive });
+    if (S.view === v) { v.cons = cons; v.shown = cons.find(c => c.arr > Date.now()) || cons[0]; render(); showBest(); }
+  } catch (e) { if (S.view === v) { v.err = e.message; v.offline = !navigator.onLine || /HTTP|fetch|network/i.test(e.message); render(); } }
+  finally { setBusy(-1); }
 }
 // walking paths along real streets (OpenStreetMap foot router), cached
 const walkCache = new Map();
@@ -844,11 +859,15 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
 // place / stop view: always show the destination, and the best upcoming connection right on the map
 function showBest() {
   const v = S.view; if (v.type !== 'place') return; // a stop shows its lines instead (drawStopLines)
-  const dest = v.type === 'place' ? v.place : v.stop;
-  const best = (v.cons || []).find(c => c.arr > Date.now());
+  const dest = v.place, o = originPt(v);
+  const best = v.shown && (v.cons || []).includes(v.shown) ? v.shown : (v.cons || []).find(c => c.arr > Date.now());
   routeLayer.clearLayers();
-  if (best) { const changed = v.shown !== best; v.shown = best; if (changed) render(); fit(drawConn(best, v.type === 'place' ? dest : null).concat(S.me ? [[S.me.lat, S.me.lon]] : []), 16); }
-  else if (v.type === 'place') { destPin(dest).addTo(routeLayer); fit(S.me ? [S.me, dest] : [dest], 15); }
+  if (best) { v.shown = best; if (v.origin) originPin(o).addTo(routeLayer); fit(drawConn(best, dest).concat([[o.lat, o.lon]]), 16); }
+  else { destPin(dest).addTo(routeLayer); if (v.origin) originPin(o).addTo(routeLayer); fit([o, dest], 15); }
+}
+function originPin(p) {
+  return L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="originm"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 880, interactive: false })
+    .bindTooltip('Start' + (p.name ? ': ' + esc(short(p.name)) : ''), { permanent: true, direction: 'top', offset: [0, -8], className: 'lbl' });
 }
 function openConn(c, from) {
   setView({ type: 'conn', conn: c, from });
@@ -892,6 +911,64 @@ function drawTrip(t, hereId) {
 const SYMS = ['⌂', '★', '♥', '⚑', '✚', '♪', '☕', '✎', 'A', 'B'];
 const symFor = name => /^home|^heem|^maison|^zuhause/i.test(name) ? '⌂' : (name.trim()[0] || '★').toUpperCase();
 // Add / edit a saved place. Step "where": live search, current location or pick on the map. Step "name": name + marker.
+function fmtWhen(v) {
+  if (!v.when) return 'Leave now';
+  const d = v.when, today = new Date(), sameDay = d.toDateString() === today.toDateString();
+  return (v.arrive ? 'Arrive ' : 'Leave ') + (sameDay ? '' : pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + ' ') + hhmm(d);
+}
+function planLabel(v) { return `${esc(v.origin ? short(v.origin.name) : 'My location')} · ${esc(fmtWhen(v))}`; }
+const localDT = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+// trip planner: pick a start (not just your location), a destination, and when to leave or arrive
+function openPlanner(seed) {
+  const st = { origin: seed.origin || null, dest: seed.dest || null, when: seed.when || null, arrive: !!seed.arrive };
+  const dlg = $('#dialog'), c = $('#dlgContent');
+  let focusField = !st.dest ? 'dest' : null, results = [], searchT2;
+  const close = () => { dlg.hidden = true; c.onclick = null; };
+  function draw() {
+    const mode = !st.when ? 'now' : st.arrive ? 'arr' : 'dep';
+    c.innerHTML = `<h3 id="dlgTitle">Plan a trip</h3>
+      <div class="ff"><span class="ff-l">From</span><button type="button" class="ff-v${focusField === 'orig' ? ' act' : ''}" data-f="orig">${st.origin ? esc(short(st.origin.name)) : 'My location'}</button></div>
+      <div class="ff"><span class="ff-l">To</span><button type="button" class="ff-v${focusField === 'dest' ? ' act' : ''}" data-f="dest">${st.dest ? esc(short(st.dest.name)) : 'Choose a destination'}</button>
+        <button type="button" class="ff-swap" data-swap title="Swap">⇅</button></div>
+      ${focusField ? `<input id="ffq" type="text" autocomplete="off" enterkeyhint="search" placeholder="${focusField === 'orig' ? 'Start address, stop or place' : 'Destination address, stop or place'}">
+        ${focusField === 'orig' && S.me ? '<div class="acts" style="justify-content:flex-start;margin:6px 0 0"><button type="button" class="btn" data-myloc>Use my location</button></div>' : ''}
+        <ul id="ffres" class="pres"></ul>` : ''}
+      <label>When</label>
+      <div class="seg">${[['now', 'Leave now'], ['dep', 'Depart at'], ['arr', 'Arrive by']].map(([k, n]) => `<button type="button" class="${k === mode ? 'on' : ''}" data-mode="${k}">${n}</button>`).join('')}</div>
+      ${mode !== 'now' ? `<input id="ffdt" type="datetime-local" value="${localDT(st.when || new Date(Date.now() + 300000))}">` : ''}
+      <div class="acts"><button class="btn" data-d="cancel">Cancel</button><button class="btn pri" data-d="go">Show connections</button></div>`;
+    const q = $('#ffq');
+    if (q) {
+      setTimeout(() => q.focus(), 50);
+      q.addEventListener('input', () => {
+        clearTimeout(searchT2); const v = q.value.trim(); const ul = $('#ffres');
+        if (v.length < 2) { ul.innerHTML = ''; return; }
+        searchT2 = setTimeout(async () => {
+          try { results = await API.search(v); if ($('#ffq')?.value.trim() !== v) return; const o = here();
+            results.sort((a, b) => dist(o, a) - dist(o, b));
+            ul.innerHTML = results.length ? results.map((x, i) => `<li><button type="button" data-res="${i}">${esc(x.name)}<small>${x.isStop ? 'Stop' : 'Address / place'}${S.me ? ' · ' + (dist(S.me, x) / 1000).toFixed(1) + ' km' : ''}</small></button></li>`).join('') : '<li class="empty">Nothing found</li>';
+          } catch { ul.innerHTML = '<li class="empty">Search unavailable</li>'; }
+        }, 300);
+      });
+    }
+  }
+  dlg.hidden = false; draw();
+  c.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.f) { focusField = focusField === b.dataset.f ? null : b.dataset.f; draw(); return; }
+    if (b.hasAttribute('data-swap')) { const o = st.origin; st.origin = st.dest; st.dest = o; focusField = null; draw(); return; }
+    if (b.hasAttribute('data-myloc')) { st.origin = null; focusField = null; draw(); return; }
+    if (b.dataset.res != null) { const x = results[+b.dataset.res], pt = { name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, isStop: x.isStop, stopRef: x }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); return; }
+    if (b.dataset.mode) { st.when = b.dataset.mode === 'now' ? null : (st.when || new Date(Date.now() + 300000)); st.arrive = b.dataset.mode === 'arr'; draw(); return; }
+    if (b.dataset.d === 'cancel') return close();
+    if (b.dataset.d === 'go') {
+      const dt = $('#ffdt'); if (dt && dt.value) st.when = new Date(dt.value);
+      if (!st.dest) { focusField = 'dest'; draw(); toast('Choose where you want to go'); return; }
+      close();
+      openPlace({ id: 'tmp', temp: true, name: st.dest.name, lat: st.dest.lat, lon: st.dest.lon, lid: st.dest.lid, sym: '•', isStop: st.dest.isStop, stopRef: st.dest.stopRef }, null, { origin: st.origin, when: st.when, arrive: st.arrive });
+    }
+  };
+}
 function placeDialog(p, step) {
   const existing = p && p.id && S.places.includes(p) ? p : null;
   const d = existing ? { ...existing, addr: existing.addr || '' } : { name: '', sym: '', ...(p || {}) };
@@ -1034,8 +1111,8 @@ async function fillNext(x, i, q) { // next connection for one result, shown inli
   const k = routeKey(x);
   let hit = routeCache.get(k);
   if (!hit || Date.now() - hit.at > 60000) {
-    try { hit = { at: Date.now(), cons: await API.route(here(), x, 3) }; routeCache.set(k, hit); }
-    catch { hit = { at: Date.now(), cons: [] }; }
+    setBusy(1); try { hit = { at: Date.now(), cons: await API.route(here(), x, 3) }; routeCache.set(k, hit); }
+    catch { hit = { at: Date.now(), cons: [] }; } finally { setBusy(-1); }
   }
   if ($('#q').value.trim() !== q) return;
   const slot = document.querySelector(`#results [data-r="${i}"] .nxslot`);
@@ -1052,8 +1129,12 @@ async function doSearch() {
     lastRes = res; lastRes.q = q;
     if (!res.length) { ul.innerHTML = '<li class="empty">Nothing found</li>'; return; }
     const near = x => S.me && dist(S.me, x) < 300;
-    ul.innerHTML = res.map((x, i) => `<li><button data-r="${i}">${esc(x.name)}<small>${x.isStop ? 'Stop' : 'Place'}${S.me ? ' · ' + (dist(S.me, x) / 1000).toFixed(1) + ' km' : ''}</small>${i < 4 && !near(x) ? '<span class="nxslot"><span class="nx wait">finding next connection…</span></span>' : ''}</button></li>`).join('');
-    ul.onclick = ev => { const b = ev.target.closest('[data-r]'); if (b) pickResult(+b.dataset.r); };
+    ul.innerHTML = res.map((x, i) => `<li><button data-r="${i}">${esc(x.name)}<small>${x.isStop ? 'Stop' : 'Place'}${S.me ? ' · ' + (dist(S.me, x) / 1000).toFixed(1) + ' km' : ''}</small>${i < 4 && !near(x) ? '<span class="nxslot"><span class="nx wait">finding next connection…</span></span>' : ''}</button></li>`).join('')
+      + `<li class="planrow"><button data-planseed="${esc(res[0] ? JSON.stringify({ name: res[0].name, lat: res[0].lat, lon: res[0].lon, lid: res[0].lid, isStop: res[0].isStop }) : '')}">⚙︎ Plan with a start point or time…</button></li>`;
+    ul.onclick = ev => {
+      const pb = ev.target.closest('[data-planseed]'); if (pb) { $('#results').hidden = true; let d = null; try { d = pb.dataset.planseed ? JSON.parse(pb.dataset.planseed) : null; } catch {} openPlanner({ dest: d && d.lat ? { ...d, stopRef: d.isStop ? d : null } : (lastRes[0] || null) }); return; }
+      const b = ev.target.closest('[data-r]'); if (b) pickResult(+b.dataset.r);
+    };
     res.slice(0, 4).forEach((x, i) => { if (!near(x)) fillNext(x, i, q); });
   } catch { ul.innerHTML = '<li class="empty">Search unavailable</li>'; }
 }
@@ -1090,6 +1171,7 @@ document.addEventListener('click', e => {
     case 'savestop': placeDialog({ lat: S.view.stop.lat, lon: S.view.stop.lon, addr: S.view.stop.name, name: S.view.stop.name.split(',').pop().trim(), stopId: S.view.stop.id }, 'name'); break;
     case 'saveplace': { const p = S.view.place; placeDialog({ lat: p.lat, lon: p.lon, addr: p.name, name: p.name === 'Dropped pin' ? '' : p.name.split(',').pop().trim(), stopId: p.isStop ? p.stopRef?.id : undefined }, 'name'); break; }
     case 'editplace': placeDialog(S.view.place, 'name'); break;
+    case 'plan': openPlanner({ origin: S.view.origin, dest: S.view.type === 'place' ? S.view.place : S.view.stop, when: S.view.when, arrive: S.view.arrive }); break;
     case 'placedeps': openStop(S.view.place.stopRef); break;
     case 'savecell': saveCell(b.dataset.k, b.dataset.n); break;
     case 'nocell': S.dismissed.push(b.dataset.k); save('dismissed', S.dismissed); render(); break;

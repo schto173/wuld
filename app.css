@@ -255,3 +255,27 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .lchip.on b{background:#fff;color:var(--c)}
 .lchip.on small{color:#fff;opacity:.85}
 .veh.mine{z-index:2;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+
+/* loading spinner */
+#busy{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 74px);transform:translateX(-50%);z-index:1500;display:flex;align-items:center;gap:8px;background:var(--chip);color:var(--ink);padding:7px 14px 7px 12px;border-radius:20px;box-shadow:var(--shadow);font-size:13px;font-weight:600}
+.spin{width:15px;height:15px;border-radius:50%;border:2.5px solid var(--line);border-top-color:var(--accent);animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* plan bar + planner dialog */
+.planbar{display:flex;align-items:center;gap:10px;width:100%;margin:2px 0 10px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:var(--bg2);text-align:left}
+.planbar svg{width:20px;height:20px;color:var(--accent);flex:none}
+.planbar span{flex:1;min-width:0}
+.planbar b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.planbar small{display:block;color:var(--mute);font-size:12px}
+.planbar .chev{color:var(--mute);font-size:20px;flex:none}
+.ff{display:flex;align-items:center;gap:10px;margin:8px 0}
+.ff-l{width:46px;color:var(--mute);font-size:13px;font-weight:600}
+.ff-v{flex:1;text-align:left;height:46px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);padding:0 12px;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ff-v.act{border-color:var(--accent);background:var(--bg)}
+.ff-swap{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);font-size:18px;flex:none}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px;background:var(--bg2);padding:4px;border-radius:12px}
+.seg button{height:38px;border:0;background:none;border-radius:9px;font-size:13.5px;font-weight:600;color:var(--mute)}
+.seg button.on{background:var(--bg);color:var(--ink);box-shadow:0 1px 3px rgba(0,30,25,.15)}
+#ffdt{width:100%;height:46px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);padding:0 12px;font-size:16px;margin-top:10px}
+.planrow button{color:var(--accent);font-weight:600}
+.originm{width:18px;height:18px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}

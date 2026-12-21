@@ -303,3 +303,4 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .tramlegend{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--mut,#6b7672);margin:2px 0 8px}
 .tramlegend .tl{display:inline-block;width:22px;height:5px;border-radius:3px;margin-left:6px}
 .tramlegend .tl.full{background:#f07d00;margin-left:0}.tramlegend .tl.part{background:#ffc400}
+.zvlo .arw.stp{display:none}

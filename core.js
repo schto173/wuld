@@ -224,7 +224,7 @@ map.on('moveend', () => {
     try { await API.nearby({ lat: c.lat, lon: c.lng }, r, map.getZoom() >= 15 ? 80 : 200); drawStops(); } catch {}
   }, 400);
 });
-map.on('zoomend', () => $('#map').classList.toggle('zlo', map.getZoom() < 15));
+map.on('zoomend', () => { $('#map').classList.toggle('zlo', map.getZoom() < 15); $('#map').classList.toggle('zvlo', map.getZoom() < 14); });
 map.on('dragstart', () => { S.follow = false; $('#locateBtn').classList.add('off'); });
 function mapPoint(e) {
   const pt = { lat: e.latlng.lat, lon: e.latlng.lng };

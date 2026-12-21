@@ -12,11 +12,7 @@
 function etaTxt(l) { const m = minsTo(l.when); return m <= 0 ? 'now' : m + '′'; } // minutes until it's at the stop
 const LINE_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#00695c', '#911eb4', '#0fa3b1', '#f032e6', '#9a6324', '#2f7d32', '#800000', '#1a237e', '#827717'];
 const DEFAULT_LINES = 4;          // shown on the map without tapping anything
-const WIN = {                     // how much of each line to draw around the stop (metres of route)
-  bus:   { back: 2500, fwd: 3500 },
-  tram:  { back: 2500, fwd: 3500 },
-  train: { back: 6000, fwd: 8000 },
-};
+const WIN = { bus: { back: Infinity, fwd: Infinity }, tram: { back: Infinity, fwd: Infinity }, train: { back: Infinity, fwd: Infinity } }; // whole runs, first to last stop
 const VEH_REACH_M = 7000;         // extend the approach back to the vehicle if it's at most this far away
 const SNAP_EXTRA_M = 1500;        // a window end may grow this much to finish at a station
 const LANE_M = 5.5;               // metres between lanes where lines share a street
@@ -86,7 +82,7 @@ function trimEnds(ll) {
 const snapCache = new Map(), snapDone = new Map(); // promise per stop sequence; finished shapes for instant reuse
 function snapBus(key, wps, legsM) {
   if (!snapCache.has(key)) snapCache.set(key, (async () => {
-    if (wps.length < 2 || wps.length > 40) return null;
+    if (wps.length < 2 || wps.length > 95) return null;
     try {
       const coords = wps.map(p => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
       const r = await fetch(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${coords}?overview=full&geometries=geojson&continue_straight=true`);

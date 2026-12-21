@@ -128,7 +128,7 @@ async function prepLine(v, d) {
   // the operator's shape with its stop spikes removed now, upgraded once OSM answers (see upgrade()).
   const winStops = t.stops.filter((st, k) => stopIx[k] >= back && stopIx[k] <= fwd);
   l.winStops = winStops;
-  if (d.kind !== 'bus') { setPath(l, anchorAt(despur(geo.slice(back, fwd + 1), winStops), track)); return l; }
+  if (d.kind !== 'bus') { setPath(l, anchorAt(despur(geo.slice(back, fwd + 1), winStops), track, 120, { start: si === 0, end: si === t.stops.length - 1 })); return l; }
   const wIx = [...new Set([back, ...stopIx.filter(g => g > back && g < fwd), fwd])].sort((a, b) => a - b);
   const wps = wIx.map(g => { const s = t.stops[stopIx.indexOf(g)]; return s ? { lat: s.lat, lon: s.lon } : PT(geo[g]); });
   const legsM = wIx.slice(1).map((g, i) => cum[g] - cum[wIx[i]]);
@@ -220,13 +220,13 @@ function platPoint(plat, txt) {
   return { lat: a[0] + (b[0] - a[0]) * q, lon: a[1] + (b[1] - a[1]) * q };
 }
 // make a rail line start, pass or end exactly at its platform, merging into the track ~120 m away
-function anchorAt(ll, pt, span = 120) {
+function anchorAt(ll, pt, span = 120, { start = false, end = false } = {}) { // start/end: the run begins/ends at this platform
   if (!pt || ll.length < 2) return ll;
   const cum = cumOf(ll), k = nearIx(ll, pt);
   let a = k, b = k;
   while (a > 0 && cum[k] - cum[a] < span) a--;
   while (b < ll.length - 1 && cum[b] - cum[k] < span) b++;
-  const head = cum[k] < span * 1.5 ? [] : ll.slice(0, a + 1), tail = cum.at(-1) - cum[k] < span * 1.5 ? [] : ll.slice(b);
+  const head = start || cum[k] < span * 1.5 ? [] : ll.slice(0, a + 1), tail = end || cum.at(-1) - cum[k] < span * 1.5 ? [] : ll.slice(b);
   return [...head, [pt.lat, pt.lon], ...tail];
 }
 // an arrow on the line at every stop, pointing the way it runs; tap it to open that stop

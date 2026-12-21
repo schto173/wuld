@@ -313,8 +313,8 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       if (l.kind !== 'bus') Promise.all(ends.map(e => e.pl && e.st.id ? railPlatforms(e.st).then(p => platPoint(p, e.pl)) : null)).then(([a, z]) => {
         if (!routeLayer.hasLayer(line) || (!a && !z)) return;
         let g = ll;
-        if (a) { g = anchorAt(g, a); ends[0].m.setLatLng([a.lat, a.lon]); ends[0].pill.setLatLng([a.lat, a.lon]); }
-        if (z) { g = anchorAt(g, z); ends[1].m.setLatLng([z.lat, z.lon]); ends[1].pill.setLatLng([z.lat, z.lon]); }
+        if (a) { g = anchorAt(g, a, 120, { start: true }); ends[0].m.setLatLng([a.lat, a.lon]); ends[0].pill.setLatLng([a.lat, a.lon]); }
+        if (z) { g = anchorAt(g, z, 120, { end: true }); ends[1].m.setLatLng([z.lat, z.lon]); ends[1].pill.setLatLng([z.lat, z.lon]); }
         casing.setLatLngs(g); line.setLatLngs(g);
       });
     } else if (l.from.lat && l.to.lat) {

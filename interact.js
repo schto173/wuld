@@ -397,7 +397,13 @@ function tripState(a) {
   for (let k = i; k < legs.length - 1; k++) if (legs[k].type === 'JNY') { const n = legs.slice(k + 1).find(x => x.type === 'JNY'); const walkBetween = legs.slice(k + 1, legs.indexOf(n)).reduce((s, w) => s + (w.arr0 - w.dep0), 0); if (n && legs[k].arr.getTime() + walkBetween > n.dep.getTime() + 30000) risk = true; }
   if (l.type === 'JNY') {
     if (now < l.dep) return { i, l, phase: 'wait', text: `${l.line} from ${short(l.from.name)}`, at: l.dep, sub: (l.platform ? (l.kind === 'train' ? 'Track ' : 'Quai ') + l.platform + ' · ' : '') + 'towards ' + l.direction, risk };
-    return { i, l, phase: 'ride', text: `Get off at ${short(l.to.name)}`, at: l.arr, sub: `On ${l.line} towards ${l.direction}`, risk };
+    // the connection: the next vehicle, once you've got off (a walk may sit in between)
+    const conn = legs.slice(i + 1).find(x => x.type === 'JNY');
+    const off = conn ? conn.dep.getTime() - l.arr.getTime() : null;
+    const after = conn ? (conn.platform ? (conn.kind === 'train' ? 'track ' : 'quai ') + conn.platform : '') : '';
+    const stopsLeft = l.stopsLeft ?? null;
+    const sub = `On ${l.line} towards ${l.direction}` + (stopsLeft != null ? ` · ${stopsLeft} stop${stopsLeft === 1 ? '' : 's'} to go` : '');
+    return { i, l, phase: 'ride', text: `Get off at ${short(l.to.name)}`, at: l.arr, sub, risk, conn, off, after, switchAt: conn ? conn.dep : null };
   }
   return { i, l, phase: 'walk', text: nextJ ? `Walk to ${short(nextJ.from.name)}${nextJ.platform ? (nextJ.kind === 'train' ? ', track ' : ', quai ') + nextJ.platform : ''}` : `Walk to ${a.dest ? a.dest.name : short(l.to.name)}`,
     at: nextJ ? nextJ.dep : l.arr, sub: nextJ ? `${nextJ.line} leaves ${hhmm(nextJ.dep)}` : `Arrive ${hhmm(l.arr)}`, risk, nextJ };
@@ -446,7 +452,7 @@ function renderActiveCard() {
   const m = minsTo(st.at);
   el.classList.toggle('risk', !!st.risk);
   el.innerHTML = `${st.l.type === 'JNY' ? badge(st.l) : st.nextJ ? badge(st.nextJ) : '<span class="walk">walk</span>'}
-    <span class="ac-txt"><b>${esc(st.text)}</b><small>${st.risk ? 'Connection at risk · ' : ''}${esc(st.sub)}</small></span>
+    <span class="ac-txt"><b>${esc(st.text)}</b><small>${st.risk ? 'Connection at risk · ' : ''}${esc(st.conn ? `Then ${st.conn.line} ${st.after ? st.after + ' ' : ''}at ${hhmm(st.conn.dep)}` : st.sub)}</small></span>
     <span class="ac-when"><b>${m <= 0 ? 'now' : m < 60 ? m + '′' : hhmm(st.at)}</b><small>${hhmm(st.at)}</small></span>`;
 }
 $('#activeCard').addEventListener('click', () => { if ($('#activeCard').dataset.done) endTrip(); else openActive(); });
@@ -462,6 +468,12 @@ function drawActive(fitIt) {
     extra.push(...l.comingTo);
   }
   const pts = drawConn({ legs: a.legs }, a.dest, true);
+  const st = tripState(a);
+  if (fitIt && st.phase === 'ride' && st.conn) { // riding: frame the leg you're on and the connection coming to you
+    const c = st.conn, cur = st.l.line_?.length ? st.l.line_ : [[st.l.from.lat, st.l.from.lon], [st.l.to.lat, st.l.to.lon]];
+    const want = cur.concat(c.pos ? [[c.pos.lat, c.pos.lon]] : [], [[c.from.lat, c.from.lon]], S.me ? [[S.me.lat, S.me.lon]] : []);
+    fit(want, 15); return;
+  }
   if (fitIt) fit(pts.concat(extra.length ? [extra[0]] : [], S.me ? [[S.me.lat, S.me.lon]] : []), 16);
 }
 function openActive() {
@@ -480,7 +492,15 @@ function renderActive() {
     <button class="star" data-act="endtrip">End</button></div>`;
   if (st.done) return h + `<div class="now-card"><b>You've arrived.</b></div>`;
   const m = minsTo(st.at);
-  h += `<div class="now-card${st.risk ? ' risk' : ''}"><div><b>${esc(st.text)}</b><small>${esc(st.sub)}${st.phase === 'ride' && st.l.stopsLeft ? ` · ${st.l.stopsLeft} stop${st.l.stopsLeft > 1 ? 's' : ''} to go` : ''}</small>
+  if (st.phase === 'ride' && st.conn) {
+    const cm = minsTo(st.conn.dep), c = st.conn, wait = Math.round(st.off / 60000);
+    h += `<div class="now-card change${st.risk ? ' risk' : ''}"><div><b>Change at ${esc(short(st.l.to.name))}</b>
+      <small>Take ${esc(c.line)} towards ${esc(c.direction)}${st.after ? ' · ' + esc(st.after) : ''}</small>
+      <small>${wait > 0 ? wait + ' min to change' : 'tight change, go straight over'}${c.delay > 0 ? ` · <span class="lateTxt">+${c.delay} late</span>` : ''}</small>
+      ${st.risk ? '<small class="warn">Your connection is at risk: the earlier vehicle is late.</small>' : ''}</div>
+      <span class="when"><b>${cm <= 0 ? 'now' : cm < 60 ? cm + '<small> min</small>' : hhmm(c.dep)}</b><small>${hhmm(c.dep)}</small></span></div>`;
+  }
+  h += `<div class="now-card${st.risk ? ' risk' : ''}"><div><b>${esc(st.text)}</b><small>${esc(st.sub)}</small>
     ${st.risk ? '<small class="warn">Your connection is at risk: the earlier vehicle is late.</small>' : ''}</div><span class="when"><b>${m <= 0 ? 'now' : m < 60 ? m + '<small> min</small>' : hhmm(st.at)}</b></span></div><ul class="legs">`;
   a.legs.forEach((l, k) => {
     const past = k < st.i, cur = k === st.i;

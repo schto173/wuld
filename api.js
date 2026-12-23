@@ -73,7 +73,7 @@ function product(common, prodX) {
   if (line.length > 6) line = line.slice(0, 6);
   const ico = common.icoL?.[p.icoX] || {};
   let h = 0; for (const c of line) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return { line, kind, color: kind === 'tram' ? TRAM_ORANGE : rgb(ico.bg) || (kind === 'train' ? '#b5121b' : PALETTE[h % PALETTE.length]), fg: kind === 'tram' ? '#fff' : rgb(ico.fg) || '#fff', name: String(p.name || '').trim() };
+  return { line, kind, color: kind === 'tram' ? TRAM_ORANGE : rgb(ico.bg) || (kind === 'train' ? '#b5121b' : PALETTE[h % PALETTE.length]), fg: kind === 'tram' ? '#fff' : rgb(ico.fg) || '#fff', name: String(p.name || '').trim(), op: String(common.opL?.[p.oprX]?.name || '').trim() };
 }
 function parseLoc(l) { return { id: String(l.extId || l.lid), lid: l.lid, name: String(l.name || '').trim(), ...crd(l.crd), dist: l.dist, isStop: l.type === 'S', pCls: l.pCls || 0, lines: (l.pRefL || []).length }; }
 
@@ -105,9 +105,9 @@ const API = {
     const geo = cleanGeo((j.polyG?.polyXL || []).flatMap(i => decodePoly(c.polyL[i].crdEncYX)));
     return { jid, ...product(c, j.prodX ?? j.prodL?.[0]?.prodX), direction: String(j.dirTxt || '').trim(), stops, geo, pos: j.pos ? crd(j.pos) : null };
   },
-  async radar(b, max = 200) {
+  async radar(b, max = 200, prod = 0) { // prod: product-class bitmask filter (0 = everything)
     const now = new Date();
-    const r = await hci('JourneyGeoPos', { maxJny: max, onlyRT: false, date: ymd(now), time: hms(now), rect: { llCrd: toCrd({ lat: b.getSouth(), lon: b.getWest() }), urCrd: toCrd({ lat: b.getNorth(), lon: b.getEast() }) }, perSize: 30000, perStep: 10000, ageOfReport: true, trainPosMode: 'CALC' }, false);
+    const r = await hci('JourneyGeoPos', { maxJny: max, ...(prod ? { jnyFltrL: [{ type: 'PROD', mode: 'INC', value: String(prod) }] } : {}), onlyRT: false, date: ymd(now), time: hms(now), rect: { llCrd: toCrd({ lat: b.getSouth(), lon: b.getWest() }), urCrd: toCrd({ lat: b.getNorth(), lon: b.getEast() }) }, perSize: 30000, perStep: 10000, ageOfReport: true, trainPosMode: 'CALC' }, false);
     return (r.jnyL || []).filter(j => j.pos).map(j => ({ jid: j.jid, ...product(r.common, j.prodX), direction: String(j.dirTxt || '').trim(), pos: crd(j.pos) }));
   },
   async search(q) {

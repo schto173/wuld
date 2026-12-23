@@ -304,3 +304,15 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 .tramlegend .tl{display:inline-block;width:22px;height:5px;border-radius:3px;margin-left:6px}
 .tramlegend .tl.full{background:#f07d00;margin-left:0}.tramlegend .tl.part{background:#ffc400}
 .zvlo .arw.stp{display:none}
+
+#vehBtn{bottom:calc(var(--sheet-h) + 76px);width:44px;height:44px;right:18px}
+#vehBtn svg{width:20px}
+#vehPanel{position:fixed;right:70px;bottom:calc(var(--sheet-h) + 70px);z-index:950;background:var(--bg);color:var(--ink);border-radius:14px;box-shadow:var(--shadow);padding:12px;width:230px;font-size:14px}
+#vehPanel h4{margin:0 0 8px;font-size:13px;color:var(--mute);font-weight:600}
+#vehPanel .vk{display:flex;gap:6px;margin-bottom:10px}
+#vehPanel .vk button,#vehPanel .vs button{flex:1;border:1.5px solid var(--line,#d6dcda);background:none;color:var(--ink);border-radius:9px;padding:7px 4px;font:600 12.5px Inter,sans-serif}
+#vehPanel .vk button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+#vehPanel .vs{display:flex;flex-direction:column;gap:5px}
+#vehPanel .vs button{text-align:left;padding:7px 9px}
+#vehPanel .vs button.on{border-color:var(--accent);color:var(--accent)}
+#vehPanel .vs.off{opacity:.4;pointer-events:none}

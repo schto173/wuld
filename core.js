@@ -165,19 +165,44 @@ function setVehicles(list) {
   for (const [jid, e] of vehicles) if (!seen.has(jid)) { vehLayer.removeLayer(e.marker); vehicles.delete(jid); }
 }
 let ticking = false;
+let lastTick = 0;
 function tick() {
   const now = performance.now();
+  if (vehicles.size > 40 && now - lastTick < 50) { requestAnimationFrame(tick); return; } // many vehicles: ~20 fps is plenty
+  lastTick = now;
   let active = false;
+  const view = map.getBounds().pad(.2), zoomedOut = map.getZoom() < 13;
   for (const e of vehicles.values()) {
-    const f = Math.min(1, (now - e.t0) / 9500);
-    if (f >= 1 && e.done) continue;
+    if (e.done) continue;
+    let f = Math.min(1, (now - e.t0) / 9500);
+    if (zoomedOut || !view.contains([e.to.lat, e.to.lon])) f = 1; // off screen or zoomed out: just jump, no gliding
     active = true; e.done = f >= 1;
     e.marker.setLatLng([e.from.lat + (e.to.lat - e.from.lat) * f, e.from.lon + (e.to.lon - e.from.lon) * f]);
   }
-  if (active || vehicles.size) requestAnimationFrame(tick); else ticking = false; // stop spinning rAF when nothing moves
+  if (active) requestAnimationFrame(tick); else ticking = false; // stop spinning rAF when nothing moves
 }
 function ensureTick() { if (!ticking) { ticking = true; requestAnimationFrame(tick); } }
 let radarBusy = false;
+const vehFilter = () => Object.assign({ train: true, tram: true, bus: true, busScope: 'near' }, S.settings.veh || {});
+const LUX_BOX = L.latLngBounds([49.42, 5.70], [50.20, 6.56]);
+// the point "near" means: the stop or place you're looking at, else you, else the map centre
+function vehCentre() {
+  const v = S.view;
+  if (v.type === 'stop') return v.stop;
+  if (v.type === 'place') return v.place;
+  if (S.me) return S.me;
+  const c = map.getCenter(); return { lat: c.lat, lon: c.lng };
+}
+function vehOk(x, f, z, ctr) {
+  if (x.kind === 'train') return f.train;
+  if (x.kind === 'tram') return f.tram;
+  if (!f.bus) return false;
+  const op = x.op || '';
+  if (f.busScope === 'city') return /AVL|Ville de Luxembourg|Luxembourg.*Ville/i.test(op);
+  if (f.busScope === 'rgtr') return /Régime Général|RGTR|TICE|Chemins de Fer/i.test(op);
+  if (f.busScope === 'all') return z >= 12;
+  return dist(x.pos, ctr) < 5000;
+}
 async function refreshVehicles() {
   if (document.hidden || radarBusy || !polite()) return;
   if (sheetIdx === 2 && S.view.type !== 'trip' && S.view.type !== 'active') { setVehicles([]); return; } // map hidden behind full sheet
@@ -197,10 +222,19 @@ async function refreshVehicles() {
     setVehicles(shownLines(S.view).filter(l => l.pos).map(l => ({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) })));
     return;
   }
-  if (!S.settings.live || map.getZoom() < 13 || S.view.type === 'conn' || S.view.type === 'place') { setVehicles([]); return; }
+  if (!S.settings.live || S.view.type === 'conn') { setVehicles([]); return; }
   radarBusy = true;
   try {
-    let list = await API.radar(map.getBounds().pad(.15), map.getZoom() >= 15 ? 120 : 250);
+    const f = vehFilter(), z = map.getZoom(), ctr = vehCentre();
+    const far = z < 13; // zoomed out: the whole country (trains are few); buses only by the chosen scope
+    const RAIL = 31 | 256, BUS = 0xffff & ~RAIL;
+    const box = (p, km) => L.latLngBounds([p.lat - km / 111, p.lon - km / 72], [p.lat + km / 111, p.lon + km / 72]);
+    const asks = [];
+    if (far) { // zoomed out: rail and trams for the whole country, buses only as scoped
+      if (f.train || f.tram) asks.push(API.radar(LUX_BOX, 150, RAIL));
+      if (f.bus) asks.push(API.radar(f.busScope === 'near' || f.busScope === 'all' ? box(ctr, f.busScope === 'all' ? 8 : 5) : LUX_BOX, 250, BUS));
+    } else asks.push(API.radar(map.getBounds().pad(.15), z >= 15 ? 150 : 300));
+    let list = (await Promise.all(asks)).flat().filter(x => vehOk(x, f, z, ctr));
     const v = S.view;
     if (v.type === 'stop' && v.lines?.length) { // the shown lines' vehicles in their colours, the rest greyed out
       const used = new Set(), mineL = shownLines(v);

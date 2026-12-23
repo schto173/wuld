@@ -522,3 +522,21 @@ drawPlaces(); render();
 if (!load('settings', {}).theme) welcomeDialog();
 startGeo();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+/* ---------- which live vehicles to show ---------- */
+const BUS_SCOPES = [['near', 'Near me / selected place', 'within 5 km'], ['city', 'City buses only', 'Luxembourg City network'], ['rgtr', 'Regional (RGTR, TICE)', ''], ['all', 'All buses', 'can get slow']];
+function vehPanel() {
+  const p = $('#vehPanel'), f = vehFilter();
+  p.innerHTML = `<h4>Show live</h4><div class="vk">${[['train', 'Trains'], ['tram', 'Trams'], ['bus', 'Buses']].map(([k, t]) => `<button data-vk="${k}" class="${f[k] ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <h4>Buses</h4><div class="vs${f.bus ? '' : ' off'}">${BUS_SCOPES.map(([k, t, sub]) => `<button data-vs="${k}" class="${f.busScope === k ? 'on' : ''}">${t}${sub ? `<br><small style="color:var(--mute)">${sub}</small>` : ''}</button>`).join('')}</div>`;
+}
+$('#vehBtn').addEventListener('click', e => { e.stopPropagation(); const p = $('#vehPanel'); p.hidden = !p.hidden; if (!p.hidden) vehPanel(); });
+$('#vehPanel').addEventListener('click', e => {
+  e.stopPropagation();
+  const b = e.target.closest('button'); if (!b) return;
+  const f = vehFilter();
+  if (b.dataset.vk) f[b.dataset.vk] = !f[b.dataset.vk];
+  if (b.dataset.vs) f.busScope = b.dataset.vs;
+  S.settings.veh = f; save('settings', S.settings); vehPanel(); refreshVehicles();
+});
+document.addEventListener('click', () => { $('#vehPanel').hidden = true; });

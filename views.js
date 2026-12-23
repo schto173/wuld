@@ -307,7 +307,7 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       if (l.kind !== 'bus' && ll.length > 2) ll = despur(ll, [l.from, ...(l.stops || []), l.to]);
       const casing = L.polyline(ll, { color: '#fff', weight: 10, opacity: .9 }).addTo(routeLayer);
       const line = L.polyline(ll, { color: l.color, weight: 6 }).addTo(routeLayer);
-      if (l.stops?.length) stopArrows(ll, l.stops, l.color, { skip: [l.from, l.to] });
+      if (l.stops?.length > 2) stopArrows(ll, l.stops.slice(1, -1), l.color, { skip: [l.from, l.to] }); // ends have their own markers
       else arrowsAlong(ll, l.color, { first: 80, every: 500 });
       pts.push(...ll);
       const ends = [[l.from, l.dep, l.platform], [l.to, l.arr, l.arrPlatform]].map(([st, t, pl]) => {
@@ -335,12 +335,15 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       // walking to/from a train: all the way to (from) the platform it leaves from (arrives at), not the station point
       const prev = c.legs[i - 1], next = c.legs[i + 1];
       Promise.all([legPlat(prev), legPlat(next)]).then(([p, n]) => {
+        // street walking only goes to the station itself (its entrance); the last bit to the platform is inside it
         const from = p.z || l.from, to = n.a || l.to;
-        if (from === l.from && to === l.to && l.line_?.length > 1) return;
-        return walkPath({ ...l, from, to, line_: null }).then(w => {
+        if (from === l.from && to === l.to) return;
+        const inside = (a, b) => L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: '#2f3d39', weight: 4, dashArray: '2 7', opacity: .55, lineCap: 'round', interactive: false })
+          .bindTooltip('through the station', { className: 'lbl', direction: 'top', sticky: true }).addTo(routeLayer);
+        if (to !== l.to) inside(l.to, to);
+        if (from !== l.from) inside(from, l.from);
+        return Promise.resolve().then(() => {
           if (!routeLayer.hasLayer(dots)) return;
-          w = w || [[from.lat, from.lon], [to.lat, to.lon]];
-          casing.setLatLngs(w); dots.setLatLngs(w); lbl.setLatLng(midOf(w));
           const pl = to !== l.to ? next.platform : from !== l.from ? prev.arrPlatform : '';
           const el = lbl.getElement()?.querySelector('.walklbl');
           if (pl && el) el.textContent = `Walk ${mins} min · ${to !== l.to ? 'to' : 'from'} track ${pl}`;

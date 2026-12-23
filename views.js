@@ -332,22 +332,25 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       const lbl = L.marker(midOf(ll), { icon: L.divIcon({ className: '', html: `<div class="walklbl">Walk ${mins} min</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: 700 });
       if (mins >= 1 && (l.walk || 0) > 40) lbl.addTo(routeLayer);
       pts.push(...ll);
-      // walking to/from a train: all the way to (from) the platform it leaves from (arrives at), not the station point
+      // a walk: along the real streets to the station, then a direct link for the part inside it to the platform
+      const street = l.line_?.length > 1 ? Promise.resolve(l.line_) : walkPath(l);
+      street.then(w => {
+        if (!routeLayer.hasLayer(dots)) return;
+        const pts = w?.length > 1 ? w : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+        casing.setLatLngs(pts); dots.setLatLngs(pts); lbl.setLatLng(midOf(pts));
+      });
       const prev = c.legs[i - 1], next = c.legs[i + 1];
       Promise.all([legPlat(prev), legPlat(next)]).then(([p, n]) => {
-        // street walking only goes to the station itself (its entrance); the last bit to the platform is inside it
-        const from = p.z || l.from, to = n.a || l.to;
+        const from = p.z || l.from, to = n.a || l.to; // the platform points, when this walk starts/ends at a train
         if (from === l.from && to === l.to) return;
-        const inside = (a, b) => L.polyline([[a.lat, a.lon], [b.lat, b.lon]], { color: '#2f3d39', weight: 4, dashArray: '2 7', opacity: .55, lineCap: 'round', interactive: false })
+        const inside = (x, y) => L.polyline([[x.lat, x.lon], [y.lat, y.lon]], { color: '#2f3d39', weight: 4, dashArray: '2 7', opacity: .55, lineCap: 'round', interactive: false })
           .bindTooltip('through the station', { className: 'lbl', direction: 'top', sticky: true }).addTo(routeLayer);
         if (to !== l.to) inside(l.to, to);
         if (from !== l.from) inside(from, l.from);
-        return Promise.resolve().then(() => {
-          if (!routeLayer.hasLayer(dots)) return;
-          const pl = to !== l.to ? next.platform : from !== l.from ? prev.arrPlatform : '';
-          const el = lbl.getElement()?.querySelector('.walklbl');
-          if (pl && el) el.textContent = `Walk ${mins} min · ${to !== l.to ? 'to' : 'from'} track ${pl}`;
-        });
+        if (!routeLayer.hasLayer(dots)) return;
+        const pl = to !== l.to ? next.platform : from !== l.from ? prev.arrPlatform : '';
+        const el = lbl.getElement()?.querySelector('.walklbl');
+        if (pl && el) el.textContent = `Walk ${mins} min · ${to !== l.to ? 'to' : 'from'} track ${pl}`;
       });
     }
   });

@@ -397,7 +397,7 @@ function tripState(a) {
     if (now < l.dep) return { i, l, phase: 'wait', text: `${l.line} from ${short(l.from.name)}`, at: l.dep, sub: (l.platform ? (l.kind === 'train' ? 'Track ' : 'Quai ') + l.platform + ' · ' : '') + 'towards ' + l.direction, risk };
     return { i, l, phase: 'ride', text: `Get off at ${short(l.to.name)}`, at: l.arr, sub: `On ${l.line} towards ${l.direction}`, risk };
   }
-  return { i, l, phase: 'walk', text: nextJ ? `Walk to ${short(nextJ.from.name)}` : `Walk to ${a.dest ? a.dest.name : short(l.to.name)}`,
+  return { i, l, phase: 'walk', text: nextJ ? `Walk to ${short(nextJ.from.name)}${nextJ.platform ? (nextJ.kind === 'train' ? ', track ' : ', quai ') + nextJ.platform : ''}` : `Walk to ${a.dest ? a.dest.name : short(l.to.name)}`,
     at: nextJ ? nextJ.dep : l.arr, sub: nextJ ? `${nextJ.line} leaves ${hhmm(nextJ.dep)}` : `Arrive ${hhmm(l.arr)}`, risk, nextJ };
 }
 let trackBusy = false;

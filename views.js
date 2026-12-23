@@ -165,16 +165,17 @@ const platPill = l => l.platform ? `<span class="plpill" style="--c:${esc(l.colo
 function renderConn(v) {
   const c = v.conn;
   let h = `<div class="sh">${back}<div class="grow"><h2>${hhmm(c.dep)} → ${hhmm(c.arr)}</h2><p>${Math.round((c.arr - c.dep) / 60000)} min · ${c.chg ? c.chg + ' change' + (c.chg > 1 ? 's' : '') : 'direct'}</p></div></div><ul class="legs">`;
-  for (const l of c.legs) {
+  c.legs.forEach((l, li) => {
+    const nx = c.legs[li + 1];
     if (l.type === 'JNY') {
       const i = rowData.push({ t: 'leg', l }) - 1;
       h += `<li class="jny"><button class="dep" data-row="${i}">${badge(l)}<span><div class="dir">${esc(l.direction)}</div>
         <div class="sub">${hhmm(l.dep)} ${platPill(l)}${esc(l.from.name)}${l.delay > 0 ? ` <span class="lateTxt">+${l.delay}</span>` : ''}</div>
         <div class="sub">${hhmm(l.arr)} ${esc(l.to.name)}</div></span><span class="when"><small>live ›</small></span></button></li>`;
     } else if (l.walk > 30) {
-      h += `<li class="walkleg">Walk ${walkMin(l.walk)} min · ${l.walk} m${l.to.name ? ' to ' + esc(l.to.name) : ''}</li>`;
+      h += `<li class="walkleg">Walk ${walkMin(l.walk)} min · ${l.walk} m${l.to.name ? ' to ' + esc(l.to.name) : ''}${nx?.type === 'JNY' && nx.platform ? (nx.kind === 'train' ? ', track ' : ', quai ') + esc(nx.platform) : ''}</li>`;
     }
-  }
+  });
   return h + '</ul><div class="acts"><button class="btn pri wide" data-act="startconn">Start this trip</button></div>';
 }
 function renderTrip(v) {
@@ -291,10 +292,16 @@ function destPin(p) {
   return S.destMarker = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="destm"><span></span></div>', iconSize: [30, 40], iconAnchor: [15, 38] }), zIndexOffset: 900, interactive: false })
     .bindTooltip(esc(p.name), { permanent: true, direction: 'top', offset: [0, -38], className: 'lbl' });
 }
+// where a train leg really starts/ends: its platform sector (null for buses, or when unknown); asked once per leg
+function legPlat(l) {
+  if (!l || l.type !== 'JNY' || l.kind === 'bus') return Promise.resolve({});
+  return l._plat || (l._plat = Promise.all([[l.from, l.platform], [l.to, l.arrPlatform]].map(([st, pl]) => pl && st.id ? railPlatforms(st).then(p => platPoint(p, pl)) : null))
+    .then(([a, z]) => ({ a, z })).catch(() => ({})));
+}
 function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and returns the points to frame
   if (!keep) routeLayer.clearLayers();
   const pts = [];
-  for (const l of c.legs) {
+  c.legs.forEach((l, i) => {
     if (l.type === 'JNY') {
       let ll = l.line_?.length ? l.line_ : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
       if (l.kind !== 'bus' && ll.length > 2) ll = despur(ll, [l.from, ...(l.stops || []), l.to]);
@@ -310,7 +317,7 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
         return { st, pl, m, pill };
       });
       // trains: start and end on the actual platform sector, once OSM says where it is
-      if (l.kind !== 'bus') Promise.all(ends.map(e => e.pl && e.st.id ? railPlatforms(e.st).then(p => platPoint(p, e.pl)) : null)).then(([a, z]) => {
+      if (l.kind !== 'bus') legPlat(l).then(({ a, z }) => {
         if (!routeLayer.hasLayer(line) || (!a && !z)) return;
         let g = ll;
         if (a) { g = anchorAt(g, a, 120, { start: true }); ends[0].m.setLatLng([a.lat, a.lon]); ends[0].pill.setLatLng([a.lat, a.lon]); }
@@ -325,9 +332,22 @@ function drawConn(c, dest, keep) { // draws a connection (+ destination pin) and
       const lbl = L.marker(midOf(ll), { icon: L.divIcon({ className: '', html: `<div class="walklbl">Walk ${mins} min</div>`, iconSize: [0, 0] }), interactive: false, zIndexOffset: 700 });
       if (mins >= 1 && (l.walk || 0) > 40) lbl.addTo(routeLayer);
       pts.push(...ll);
-      if (!(l.line_?.length > 1)) walkPath(l).then(w => { if (w && routeLayer.hasLayer(dots)) { casing.setLatLngs(w); dots.setLatLngs(w); lbl.setLatLng(midOf(w)); } });
+      // walking to/from a train: all the way to (from) the platform it leaves from (arrives at), not the station point
+      const prev = c.legs[i - 1], next = c.legs[i + 1];
+      Promise.all([legPlat(prev), legPlat(next)]).then(([p, n]) => {
+        const from = p.z || l.from, to = n.a || l.to;
+        if (from === l.from && to === l.to && l.line_?.length > 1) return;
+        return walkPath({ ...l, from, to, line_: null }).then(w => {
+          if (!routeLayer.hasLayer(dots)) return;
+          w = w || [[from.lat, from.lon], [to.lat, to.lon]];
+          casing.setLatLngs(w); dots.setLatLngs(w); lbl.setLatLng(midOf(w));
+          const pl = to !== l.to ? next.platform : from !== l.from ? prev.arrPlatform : '';
+          const el = lbl.getElement()?.querySelector('.walklbl');
+          if (pl && el) el.textContent = `Walk ${mins} min · ${to !== l.to ? 'to' : 'from'} track ${pl}`;
+        });
+      });
     }
-  }
+  });
   if (dest) { destPin(dest).addTo(routeLayer); pts.push([dest.lat, dest.lon]); }
   return pts;
 }

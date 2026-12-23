@@ -15,7 +15,7 @@ function maybeRide() {
     if (S.ride) {
       const same = near.find(v => v.jid === S.ride.jid) || list.find(v => v.jid === S.ride.jid && dist(v.pos, S.me) < 120);
       if (same) { S.ride.pos = same.pos; lastSeenAt = Date.now(); S.ride.lagM = Math.round(dist(same.pos, S.me)); }
-      else if (Date.now() - lastSeenAt > 150000 || (!fastSince && Date.now() - (S.ride.since || 0) > 150000)) { S.ride = null; } // got off
+      else if (!S.ride.manual && (Date.now() - lastSeenAt > 150000 || (!fastSince && Date.now() - (S.ride.since || 0) > 150000))) { S.ride = null; } // got off
     } else if (near.length && fastSince) {
       const v = near.sort((a, b) => dist(a.pos, S.me) - dist(b.pos, S.me))[0];
       const t = await API.trip(v.jid).catch(() => null);
@@ -54,4 +54,23 @@ function renderRideCard(el) {
   el.hidden = false; el.dataset.ride = '1'; delete el.dataset.done;
   el.classList.remove('risk');
   el.innerHTML = `${badge(r)}<span class="ac-txt"><b>On ${esc(r.line)} towards ${esc(short(r.direction))}</b><small>${n ? `Next stop ${esc(short(n.stop.name))} · ${n.mins <= 0 ? 'now' : n.mins + ' min'}` : 'Riding'}</small></span><span class="ac-when"><b>Plan</b><small>from here</small></span>`;
+}
+
+/* you tell it which vehicle you're on (e.g. you opened the app while already riding) */
+async function attachRide(v) {
+  const t = await API.trip(v.jid).catch(() => null);
+  if (!t?.stops?.length) { toast('Could not load that vehicle'); return false; }
+  S.ride = { jid: v.jid, line: v.line, kind: v.kind, direction: v.direction, color: v.color, fg: v.fg, pos: v.pos, since: Date.now(),
+    geo: t.geo.length > 1 ? t.geo : t.stops.map(s => [s.lat, s.lon]), stops: t.stops, manual: true };
+  lastSeenAt = Date.now(); drawMe(); renderActiveCard(); refreshVehicles();
+  toast(`You're on ${v.line} towards ${short(v.direction)}`);
+  return true;
+}
+function leaveRide() { S.ride = null; drawMe(); renderActiveCard(); refreshVehicles(); }
+// the moving vehicles right around you, closest first: pick the one you're in
+async function nearbyMoving() {
+  if (!S.me) return [];
+  const box = L.latLngBounds([S.me.lat - .0045, S.me.lon - .0065], [S.me.lat + .0045, S.me.lon + .0065]);
+  const list = await API.radar(box, 120).catch(() => []);
+  return list.map(v => ({ ...v, d: dist(v.pos, S.me) })).filter(v => v.d < 400).sort((a, b) => a.d - b.d).slice(0, 6);
 }

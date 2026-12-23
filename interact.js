@@ -14,7 +14,7 @@ const localDT = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDat
 function openPlanner(seed) {
   const st = { origin: seed.origin || null, dest: seed.dest || null, when: seed.when || null, arrive: !!seed.arrive };
   const dlg = $('#dialog'), c = $('#dlgContent');
-  let focusField = !st.dest ? 'dest' : null, results = [], searchT2;
+  let focusField = !st.dest ? 'dest' : null, results = [], searchT2, nearList = [];
   const close = () => { dlg.hidden = true; c.onclick = null; };
   function draw() {
     const mode = !st.when ? 'now' : st.arrive ? 'arr' : 'dep';
@@ -22,6 +22,8 @@ function openPlanner(seed) {
       <div class="ff"><span class="ff-l">From</span><button type="button" class="ff-v${focusField === 'orig' ? ' act' : ''}" data-f="orig">${st.origin ? esc(short(st.origin.name)) : 'My location'}</button></div>
       <div class="ff"><span class="ff-l">To</span><button type="button" class="ff-v${focusField === 'dest' ? ' act' : ''}" data-f="dest">${st.dest ? esc(short(st.dest.name)) : 'Choose a destination'}</button>
         <button type="button" class="ff-swap" data-swap title="Swap">⇅</button></div>
+      ${focusField === 'orig' && S.ride ? `<div class="sec">You're riding ${esc(S.ride.line)} towards ${esc(short(S.ride.direction))}</div><div class="acts" style="justify-content:flex-start;margin:4px 0 6px"><button type="button" class="btn" data-leave>I got off</button></div>` : ''}
+      ${focusField === 'orig' && !S.ride && S.me ? `<div class="sec">Riding already? Tap your vehicle</div><ul id="ridelist" class="pres"><li class="empty">Looking for vehicles near you…</li></ul>` : ''}
       ${focusField === 'orig' && S.ride && nextStopOf(S.ride) ? `<div class="pl-saved"><button type="button" class="chip on" data-ride>From next stop: ${esc(short(nextStopOf(S.ride).stop.name))}</button></div>` : ''}
       ${focusField && S.places.length ? `<div class="pl-saved">${S.places.map(p => `<button type="button" class="chip" data-saved="${esc(p.id)}"><span class="em">${esc(p.sym)}</span>${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${focusField ? `<input id="ffq" type="text" autocomplete="off" enterkeyhint="search" placeholder="${focusField === 'orig' ? 'Start address, stop or place' : 'Destination address, stop or place'}">
@@ -31,6 +33,7 @@ function openPlanner(seed) {
       <div class="seg">${[['now', 'Leave now'], ['dep', 'Depart at'], ['arr', 'Arrive by']].map(([k, n]) => `<button type="button" class="${k === mode ? 'on' : ''}" data-mode="${k}">${n}</button>`).join('')}</div>
       ${mode !== 'now' ? `<input id="ffdt" type="datetime-local" value="${localDT(st.when || new Date(Date.now() + 300000))}">` : ''}
       <div class="acts"><button class="btn" data-d="cancel">Cancel</button><button class="btn pri" data-d="go">Show connections</button></div>`;
+    queueMicrotask(() => { if (focusField === 'orig' && !S.ride) loadRides(); }); // refill the list after every redraw
     const q = $('#ffq');
     if (q) {
       setTimeout(() => q.focus(), 50);
@@ -46,12 +49,16 @@ function openPlanner(seed) {
       });
     }
   }
-  dlg.hidden = false; draw();
+  const loadRides = () => { if (!$('#ridelist')) return; nearbyMoving().then(l => { nearList = l; const ul = $('#ridelist'); if (!ul) return;
+    ul.innerHTML = l.length ? l.map((v, i) => `<li><button type="button" data-att="${i}">${esc(v.line)} · ${esc(short(v.direction))}<small>${Math.round(v.d)} m away</small></button></li>`).join('') : '<li class="empty">No vehicle moving right next to you</li>'; }); };
+  dlg.hidden = false; draw(); loadRides();
   c.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.f) { focusField = focusField === b.dataset.f ? null : b.dataset.f; draw(); return; }
     if (b.hasAttribute('data-swap')) { const o = st.origin; st.origin = st.dest; st.dest = o; focusField = null; draw(); return; }
     if (b.hasAttribute('data-myloc')) { st.origin = null; focusField = null; draw(); return; }
+    if (b.hasAttribute('data-leave')) { leaveRide(); draw(); return; }
+    if (b.dataset.att != null) { const v = nearList[+b.dataset.att]; attachRide(v).then(ok => { if (ok) { const n = nextStopOf(S.ride); if (n) st.origin = { name: n.stop.name, lat: n.stop.lat, lon: n.stop.lon }; focusField = null; draw(); } }); return; }
     if (b.hasAttribute('data-ride')) { const n = nextStopOf(S.ride); if (n) st.origin = { name: n.stop.name, lat: n.stop.lat, lon: n.stop.lon }; focusField = null; draw(); return; }
     if (b.dataset.saved) { const p = S.places.find(x => x.id === b.dataset.saved); if (p) { const pt = { name: p.name, lat: p.lat, lon: p.lon, saved: true }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); } return; }
     if (b.dataset.res != null) { const x = results[+b.dataset.res], pt = { name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, isStop: x.isStop, stopRef: x }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); return; }

@@ -89,7 +89,8 @@ const vehIcon = v => L.divIcon({ className: '', html: `<div class="veh ${v.kind}
 
 function drawMe() {
   if (!S.me) return;
-  const p = S.ride ? rideSnap() : S.me; // riding: you're on the vehicle's route, not beside it
+  if (S.ride) { if (meMarker) { map.removeLayer(meMarker); meMarker = null; } return; } // riding: the vehicle you're in is you
+  const p = S.me;
   if (!meMarker) meMarker = L.marker([p.lat, p.lon], { icon: icon('me', '', 20), interactive: false, zIndexOffset: 1000 }).addTo(map);
   else meMarker.setLatLng([p.lat, p.lon]);
 }
@@ -246,7 +247,10 @@ async function refreshVehicles() {
       if (moved && v.mode !== 'route' && S.view === v) drawStopLines(v); // the solid stretch shrinks as the bus approaches
       for (const l of mineL) if (l.pos && !used.has(l)) list.push({ jid: l.jid, line: l.line, kind: l.kind, direction: l.direction, color: l.color, fg: '#fff', pos: l.pos, mine: true, eta: etaTxt(l) });
     }
-    if (S.ride) { const sp = rideSnap(); list = list.map(x => x.jid === S.ride.jid ? { ...x, pos: sp } : x); } // the vehicle you're on is where you are
+    if (S.ride) { // the vehicle you're in is where you are, even if the live feed doesn't list it
+      const sp = rideSnap(), mine = { jid: S.ride.jid, line: S.ride.line, kind: S.ride.kind, direction: S.ride.direction, color: S.ride.color, fg: S.ride.fg, pos: sp, mine: true };
+      list = list.some(x => x.jid === S.ride.jid) ? list.map(x => x.jid === S.ride.jid ? { ...x, ...mine } : x) : [...list, mine];
+    }
     setVehicles(list);
   } catch {}
   radarBusy = false;

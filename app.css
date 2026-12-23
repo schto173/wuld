@@ -316,3 +316,5 @@ h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;margin:0;line-height:1.1}
 #vehPanel .vs button{text-align:left;padding:7px 9px}
 #vehPanel .vs button.on{border-color:var(--accent);color:var(--accent)}
 #vehPanel .vs.off{opacity:.4;pointer-events:none}
+.pl-saved{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}
+.pl-saved .chip{font-size:13px}

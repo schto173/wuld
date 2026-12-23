@@ -22,6 +22,7 @@ function openPlanner(seed) {
       <div class="ff"><span class="ff-l">From</span><button type="button" class="ff-v${focusField === 'orig' ? ' act' : ''}" data-f="orig">${st.origin ? esc(short(st.origin.name)) : 'My location'}</button></div>
       <div class="ff"><span class="ff-l">To</span><button type="button" class="ff-v${focusField === 'dest' ? ' act' : ''}" data-f="dest">${st.dest ? esc(short(st.dest.name)) : 'Choose a destination'}</button>
         <button type="button" class="ff-swap" data-swap title="Swap">⇅</button></div>
+      ${focusField && S.places.length ? `<div class="pl-saved">${S.places.map(p => `<button type="button" class="chip" data-saved="${esc(p.id)}"><span class="em">${esc(p.sym)}</span>${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${focusField ? `<input id="ffq" type="text" autocomplete="off" enterkeyhint="search" placeholder="${focusField === 'orig' ? 'Start address, stop or place' : 'Destination address, stop or place'}">
         ${focusField === 'orig' && S.me ? '<div class="acts" style="justify-content:flex-start;margin:6px 0 0"><button type="button" class="btn" data-myloc>Use my location</button></div>' : ''}
         <ul id="ffres" class="pres"></ul>` : ''}
@@ -50,6 +51,7 @@ function openPlanner(seed) {
     if (b.dataset.f) { focusField = focusField === b.dataset.f ? null : b.dataset.f; draw(); return; }
     if (b.hasAttribute('data-swap')) { const o = st.origin; st.origin = st.dest; st.dest = o; focusField = null; draw(); return; }
     if (b.hasAttribute('data-myloc')) { st.origin = null; focusField = null; draw(); return; }
+    if (b.dataset.saved) { const p = S.places.find(x => x.id === b.dataset.saved); if (p) { const pt = { name: p.name, lat: p.lat, lon: p.lon, saved: true }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); } return; }
     if (b.dataset.res != null) { const x = results[+b.dataset.res], pt = { name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, isStop: x.isStop, stopRef: x }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); return; }
     if (b.dataset.mode) { st.when = b.dataset.mode === 'now' ? null : (st.when || new Date(Date.now() + 300000)); st.arrive = b.dataset.mode === 'arr'; draw(); return; }
     if (b.dataset.d === 'cancel') return close();

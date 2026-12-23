@@ -22,6 +22,7 @@ function openPlanner(seed) {
       <div class="ff"><span class="ff-l">From</span><button type="button" class="ff-v${focusField === 'orig' ? ' act' : ''}" data-f="orig">${st.origin ? esc(short(st.origin.name)) : 'My location'}</button></div>
       <div class="ff"><span class="ff-l">To</span><button type="button" class="ff-v${focusField === 'dest' ? ' act' : ''}" data-f="dest">${st.dest ? esc(short(st.dest.name)) : 'Choose a destination'}</button>
         <button type="button" class="ff-swap" data-swap title="Swap">⇅</button></div>
+      ${focusField === 'orig' && S.ride && nextStopOf(S.ride) ? `<div class="pl-saved"><button type="button" class="chip on" data-ride>From next stop: ${esc(short(nextStopOf(S.ride).stop.name))}</button></div>` : ''}
       ${focusField && S.places.length ? `<div class="pl-saved">${S.places.map(p => `<button type="button" class="chip" data-saved="${esc(p.id)}"><span class="em">${esc(p.sym)}</span>${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${focusField ? `<input id="ffq" type="text" autocomplete="off" enterkeyhint="search" placeholder="${focusField === 'orig' ? 'Start address, stop or place' : 'Destination address, stop or place'}">
         ${focusField === 'orig' && S.me ? '<div class="acts" style="justify-content:flex-start;margin:6px 0 0"><button type="button" class="btn" data-myloc>Use my location</button></div>' : ''}
@@ -51,6 +52,7 @@ function openPlanner(seed) {
     if (b.dataset.f) { focusField = focusField === b.dataset.f ? null : b.dataset.f; draw(); return; }
     if (b.hasAttribute('data-swap')) { const o = st.origin; st.origin = st.dest; st.dest = o; focusField = null; draw(); return; }
     if (b.hasAttribute('data-myloc')) { st.origin = null; focusField = null; draw(); return; }
+    if (b.hasAttribute('data-ride')) { const n = nextStopOf(S.ride); if (n) st.origin = { name: n.stop.name, lat: n.stop.lat, lon: n.stop.lon }; focusField = null; draw(); return; }
     if (b.dataset.saved) { const p = S.places.find(x => x.id === b.dataset.saved); if (p) { const pt = { name: p.name, lat: p.lat, lon: p.lon, saved: true }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); } return; }
     if (b.dataset.res != null) { const x = results[+b.dataset.res], pt = { name: x.name, lat: x.lat, lon: x.lon, lid: x.lid, isStop: x.isStop, stopRef: x }; if (focusField === 'orig') st.origin = pt; else st.dest = pt; focusField = null; draw(); return; }
     if (b.dataset.mode) { st.when = b.dataset.mode === 'now' ? null : (st.when || new Date(Date.now() + 300000)); st.arrive = b.dataset.mode === 'arr'; draw(); return; }
@@ -444,8 +446,9 @@ setInterval(trackActive, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) trackActive(); });
 function renderActiveCard() {
   const el = $('#activeCard'), a = S.active;
-  if (!a || S.view.type === 'active') { el.hidden = true; return; }
-  el.hidden = false;
+  if (!a && S.ride && S.view.type !== 'active') { renderRideCard(el); return; }
+  if (!a || S.view.type === 'active') { el.hidden = true; delete el.dataset.ride; return; }
+  el.hidden = false; delete el.dataset.ride;
   const st = tripState(a);
   if (st.done) { el.innerHTML = `<span class="ac-txt"><b>Arrived${a.dest ? ' at ' + esc(a.dest.name) : ''}</b><small>Tap to close</small></span>`; el.dataset.done = '1'; return; }
   delete el.dataset.done;
@@ -455,7 +458,7 @@ function renderActiveCard() {
     <span class="ac-txt"><b>${esc(st.text)}</b><small>${st.risk ? 'Connection at risk · ' : ''}${esc(st.conn ? `Then ${st.conn.line} ${st.after ? st.after + ' ' : ''}at ${hhmm(st.conn.dep)}` : st.sub)}</small></span>
     <span class="ac-when"><b>${m <= 0 ? 'now' : m < 60 ? m + '′' : hhmm(st.at)}</b><small>${hhmm(st.at)}</small></span>`;
 }
-$('#activeCard').addEventListener('click', () => { if ($('#activeCard').dataset.done) endTrip(); else openActive(); });
+$('#activeCard').addEventListener('click', () => { const el = $('#activeCard'); if (el.dataset.ride) return openPlanner({ origin: nextStopOf(S.ride) ? { name: nextStopOf(S.ride).stop.name, ...nextStopOf(S.ride).stop } : null }); if (el.dataset.done) endTrip(); else openActive(); });
 function drawActive(fitIt) {
   const a = S.active; if (!a) return;
   routeLayer.clearLayers();

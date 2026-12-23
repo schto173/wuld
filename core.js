@@ -297,22 +297,29 @@ function fit(points, maxZoom = 17) {
 
 /* ---------- geolocation ---------- */
 let geoWatch = null, geoFirst = true;
+function onFix(pos) { // every GPS fix: position, accuracy, speed → riding check
+  const firstFix = !S.me;
+  S.me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy };
+  S.speed = pos.coords.speed != null && pos.coords.speed >= 0 ? pos.coords.speed : null;
+  S.geoErr = null; drawMe(); logPosition(S.me);
+  if (S.me.acc > 60 && !S.accWarned) { S.accWarned = true; toast(`GPS only good to ±${Math.round(S.me.acc)} m. Set location to precise for your browser.`); }
+  if (geoFirst || firstFix) { geoFirst = false; map.setView([S.me.lat, S.me.lon], 16); render(); }
+  else if (S.follow && S.view.type === 'near') map.panTo([S.me.lat, S.me.lon]);
+  if (!S.nearAt || dist(S.nearAt, S.me) > 150) loadNear();
+  noteMotion(S.speed); maybeRide();
+}
 function startGeo() {
   if (!window.isSecureContext) { S.geoErr = { code: 'insecure' }; loadNear(); return; }
   if (!navigator.geolocation) { S.geoErr = { code: 'unsupported' }; loadNear(); return; }
   if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
-  geoWatch = navigator.geolocation.watchPosition(pos => {
-    const firstFix = !S.me;
-    S.me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy };
-    S.geoErr = null; drawMe(); logPosition(S.me);
-    if (geoFirst || firstFix) { geoFirst = false; map.setView([S.me.lat, S.me.lon], 16); render(); }
-    else if (S.follow && S.view.type === 'near') map.panTo([S.me.lat, S.me.lon]);
-    if (!S.nearAt || dist(S.nearAt, S.me) > 150) loadNear();
-  }, err => {
+  const high = { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 };
+  geoWatch = navigator.geolocation.watchPosition(onFix, err => {
     if (S.me && err.code !== 1) return; // brief GPS hiccup: keep the last fix
     S.geoErr = { code: err.code, msg: err.message };
     if (geoFirst) { geoFirst = false; loadNear(); } else render();
-  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+  }, high);
+  // browsers only deliver a fresh fix when the phone decides to: while moving, ask for one every few seconds
+  setInterval(() => { if (!document.hidden && S.me && (S.speed > 2 || S.ride)) navigator.geolocation.getCurrentPosition(onFix, () => {}, { ...high, timeout: 8000 }); }, 4000);
   setTimeout(() => { if (!S.nearAt && !S.me) { S.geoErr = S.geoErr || { code: 'slow' }; loadNear(); } }, 8000);
 }
 function geoHelp() {

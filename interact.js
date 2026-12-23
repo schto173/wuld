@@ -23,7 +23,7 @@ function openPlanner(seed) {
       <div class="ff"><span class="ff-l">To</span><button type="button" class="ff-v${focusField === 'dest' ? ' act' : ''}" data-f="dest">${st.dest ? esc(short(st.dest.name)) : 'Choose a destination'}</button>
         <button type="button" class="ff-swap" data-swap title="Swap">⇅</button></div>
       ${focusField === 'orig' && S.ride ? `<div class="sec">You're riding ${esc(S.ride.line)} towards ${esc(short(S.ride.direction))}</div><div class="acts" style="justify-content:flex-start;margin:4px 0 6px"><button type="button" class="btn" data-leave>I got off</button></div>` : ''}
-      ${focusField === 'orig' && !S.ride && S.me ? `<div class="sec">Riding already? Tap your vehicle</div><ul id="ridelist" class="pres"><li class="empty">Looking for vehicles near you…</li></ul>` : ''}
+      ${!S.ride && !st.origin ? `<div class="sec">Already on a bus, tram or train? Tap yours</div><ul id="ridelist" class="pres"><li class="empty">Looking for vehicles near you…</li></ul>` : ''}
       ${focusField === 'orig' && S.ride && nextStopOf(S.ride) ? `<div class="pl-saved"><button type="button" class="chip on" data-ride>From next stop: ${esc(short(nextStopOf(S.ride).stop.name))}</button></div>` : ''}
       ${focusField && S.places.length ? `<div class="pl-saved">${S.places.map(p => `<button type="button" class="chip" data-saved="${esc(p.id)}"><span class="em">${esc(p.sym)}</span>${esc(p.name)}</button>`).join('')}</div>` : ''}
       ${focusField ? `<input id="ffq" type="text" autocomplete="off" enterkeyhint="search" placeholder="${focusField === 'orig' ? 'Start address, stop or place' : 'Destination address, stop or place'}">
@@ -33,7 +33,7 @@ function openPlanner(seed) {
       <div class="seg">${[['now', 'Leave now'], ['dep', 'Depart at'], ['arr', 'Arrive by']].map(([k, n]) => `<button type="button" class="${k === mode ? 'on' : ''}" data-mode="${k}">${n}</button>`).join('')}</div>
       ${mode !== 'now' ? `<input id="ffdt" type="datetime-local" value="${localDT(st.when || new Date(Date.now() + 300000))}">` : ''}
       <div class="acts"><button class="btn" data-d="cancel">Cancel</button><button class="btn pri" data-d="go">Show connections</button></div>`;
-    queueMicrotask(() => { if (focusField === 'orig' && !S.ride) loadRides(); }); // refill the list after every redraw
+    queueMicrotask(() => { if (!S.ride && !st.origin) loadRides(); }); // refill the list after every redraw
     const q = $('#ffq');
     if (q) {
       setTimeout(() => q.focus(), 50);

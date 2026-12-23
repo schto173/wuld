@@ -69,8 +69,9 @@ async function attachRide(v) {
 function leaveRide() { S.ride = null; drawMe(); renderActiveCard(); refreshVehicles(); }
 // the moving vehicles right around you, closest first: pick the one you're in
 async function nearbyMoving() {
-  if (!S.me) return [];
-  const box = L.latLngBounds([S.me.lat - .0045, S.me.lon - .0065], [S.me.lat + .0045, S.me.lon + .0065]);
-  const list = await API.radar(box, 120).catch(() => []);
-  return list.map(v => ({ ...v, d: dist(v.pos, S.me) })).filter(v => v.d < 400).sort((a, b) => a.d - b.d).slice(0, 6);
+  // no usable GPS fix? use the middle of the map you're looking at
+  const m = S.me ? { lat: S.me.lat, lon: S.me.lon } : (() => { const x = map.getCenter(); return { lat: x.lat, lon: x.lng }; })();
+  const c = m, box = L.latLngBounds([c.lat - .009, c.lon - .013], [c.lat + .009, c.lon + .013]);
+  const list = await API.radar(box, 150).catch(() => []);
+  return list.map(v => ({ ...v, d: dist(v.pos, c) })).sort((a, b) => a.d - b.d).slice(0, 8);
 }

@@ -11,10 +11,10 @@ function maybeRide() {
   rideCheckAt = Date.now(); rideBusy = true;
   const box = L.latLngBounds([S.me.lat - .0018, S.me.lon - .0028], [S.me.lat + .0018, S.me.lon + .0028]);
   API.radar(box, 80).then(async list => {
-    const near = list.filter(v => dist(v.pos, S.me) < 45);
+    const near = list.filter(v => dist(v.pos, S.me) < (fastSince ? 120 : 45)); // live positions lag by seconds: look a bit wider
     if (S.ride) {
       const same = near.find(v => v.jid === S.ride.jid) || list.find(v => v.jid === S.ride.jid && dist(v.pos, S.me) < 120);
-      if (same) { S.ride.pos = same.pos; lastSeenAt = Date.now(); }
+      if (same) { S.ride.pos = same.pos; lastSeenAt = Date.now(); S.ride.lagM = Math.round(dist(same.pos, S.me)); }
       else if (Date.now() - lastSeenAt > 150000 || (!fastSince && Date.now() - (S.ride.since || 0) > 150000)) { S.ride = null; } // got off
     } else if (near.length && fastSince) {
       const v = near.sort((a, b) => dist(a.pos, S.me) - dist(b.pos, S.me))[0];
@@ -27,6 +27,19 @@ function maybeRide() {
     }
     rideBusy = false; renderActiveCard();
   }).catch(() => { rideBusy = false; });
+}
+// you're on the vehicle, so your place is on its route: the point on the line nearest your GPS fix
+function rideSnap() {
+  if (!S.ride?.geo || !S.me) return S.me;
+  const g = S.ride.geo, k = nearIx(g, S.me);
+  let best = [g[k][0], g[k][1]], bd = dist(S.me, { lat: g[k][0], lon: g[k][1] });
+  for (const j of [k - 1, k + 1]) if (g[j]) {
+    const a = g[Math.min(j, k)], b = g[Math.max(j, k)], e = (b[1] - a[1]) * .65, n = b[0] - a[0], L2 = e * e + n * n || 1;
+    const t = Math.max(0, Math.min(1, (((S.me.lon - a[1]) * .65) * e + (S.me.lat - a[0]) * n) / L2));
+    const q = [a[0] + n * t, a[1] + (b[1] - a[1]) * t], d = dist(S.me, { lat: q[0], lon: q[1] });
+    if (d < bd) { bd = d; best = q; }
+  }
+  return { lat: best[0], lon: best[1], acc: S.me.acc };
 }
 // the next stop along the vehicle you're on, and how long until it's there
 function nextStopOf(r) {
